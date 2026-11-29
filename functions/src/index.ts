@@ -544,9 +544,17 @@ export const generatePublicProfileSlug = onCall(async (req) => {
 const razorpayKeyId = defineSecret('RAZORPAY_KEY_ID');
 const razorpayKeySecret = defineSecret('RAZORPAY_KEY_SECRET');
 const razorpayWebhookSecret = defineSecret('RAZORPAY_WEBHOOK_SECRET');
+const cashfreeSandboxClientId = defineSecret('CASHFREE_SANDBOX_CLIENT_ID');
+const cashfreeSandboxClientSecret = defineSecret('CASHFREE_SANDBOX_CLIENT_SECRET');
+const cashfreeLiveClientId = defineSecret('CASHFREE_LIVE_CLIENT_ID');
+const cashfreeLiveClientSecret = defineSecret('CASHFREE_LIVE_CLIENT_SECRET');
 const resendApiKey = defineSecret('RESEND_API_KEY');
 
 const RAZORPAY_API_BASE_URL = 'https://api.razorpay.com/v1';
+const CASHFREE_API_VERSION = '2026-01-01';
+const CASHFREE_SANDBOX_API_BASE_URL = 'https://sandbox.cashfree.com/pg';
+const CASHFREE_LIVE_API_BASE_URL = 'https://api.cashfree.com/pg';
+const CASHFREE_CREATION_LOCK_TTL_MS = 60_000;
 
 const CARD_TIER_PRICING: Record<'minimal' | 'designer', Record<'qr_only' | 'qr_smart', number>> = {
   minimal: { qr_only: 499, qr_smart: 999 },
@@ -644,12 +652,14 @@ interface AuthoritativeOrderPricing {
   total: number;
   amountPaise: number;
   currency: 'INR';
+  gatewayMode?: 'sandbox' | 'live';
 }
 
 async function computeAuthoritativeOrderPricing(
   orderId: string,
   orderData: Record<string, unknown>,
-  uid: string
+  uid: string,
+  provider: PaymentProviderId = 'razorpay'
 ): Promise<AuthoritativeOrderPricing> {
   if (orderData.currency !== 'INR') {
     throw new HttpsError(
@@ -688,11 +698,23 @@ async function computeAuthoritativeOrderPricing(
     );
   }
   const settingsData = (settingsSnap.data() || {}) as Record<string, unknown>;
-  const gateways = settingsData.paymentGateways as Record<string, { enabled?: unknown }> | undefined;
-  if (gateways?.razorpay?.enabled === false) {
+  const gateways = settingsData.paymentGateways as
+    | Record<string, { enabled?: unknown; mode?: unknown }>
+    | undefined;
+  const selectedGatewayConfig = gateways?.[provider];
+
+  // Preserve Razorpay's historical default behaviour, but require an explicit
+  // SuperAdmin enablement for backup providers.
+  if (provider === 'razorpay' && selectedGatewayConfig?.enabled === false) {
     throw new HttpsError(
       'failed-precondition',
       'Razorpay payment gateway is disabled in appSettings/global.'
+    );
+  }
+  if (provider !== 'razorpay' && selectedGatewayConfig?.enabled !== true) {
+    throw new HttpsError(
+      'failed-precondition',
+      `${provider} payment gateway is not enabled in appSettings/global.`
     );
   }
 
@@ -933,6 +955,9 @@ async function computeAuthoritativeOrderPricing(
     total,
     amountPaise,
     currency: 'INR',
+    ...(provider === 'cashfree'
+      ? { gatewayMode: selectedGatewayConfig?.mode === 'live' ? 'live' as const : 'sandbox' as const }
+      : {}),
   };
 }
 
@@ -999,19 +1024,394 @@ async function fetchRazorpayPaymentById(
   return (await resp.json()) as RazorpayPaymentApiResponse;
 }
 
+
+interface CashfreeOrderApiResponse {
+  order_id?: string;
+  order_amount?: number;
+  order_currency?: string;
+  order_status?: string;
+  payment_session_id?: string;
+}
+
+interface CashfreePaymentApiResponse {
+  cf_payment_id?: string | number;
+  order_id?: string;
+  order_amount?: number;
+  order_currency?: string;
+  payment_amount?: number;
+  payment_currency?: string;
+  payment_status?: string;
+  is_captured?: boolean;
+  payment_time?: string;
+}
+
+interface CashfreeCustomerDetails {
+  customer_id: string;
+  customer_name?: string;
+  customer_email?: string;
+  customer_phone: string;
+}
+
+function requireCashfreeApiCredentials(mode: 'sandbox' | 'live'): { clientId: string; clientSecret: string } {
+  const clientId = (mode === 'live' ? cashfreeLiveClientId : cashfreeSandboxClientId).value().trim();
+  const clientSecret = (mode === 'live' ? cashfreeLiveClientSecret : cashfreeSandboxClientSecret).value().trim();
+  if (!clientId || !clientSecret) {
+    const prefix = mode === 'live' ? 'CASHFREE_LIVE' : 'CASHFREE_SANDBOX';
+    throw new HttpsError(
+      'failed-precondition',
+      `Cashfree ${mode} credentials (${prefix}_CLIENT_ID / ${prefix}_CLIENT_SECRET) are not configured in Secret Manager.`
+    );
+  }
+  return { clientId, clientSecret };
+}
+
+function cashfreeApiBaseUrl(mode: 'sandbox' | 'live'): string {
+  return mode === 'live' ? CASHFREE_LIVE_API_BASE_URL : CASHFREE_SANDBOX_API_BASE_URL;
+}
+
+function cashfreeApiHeaders(clientId: string, clientSecret: string, extra?: Record<string, string>) {
+  return {
+    'Content-Type': 'application/json',
+    'x-client-id': clientId,
+    'x-client-secret': clientSecret,
+    'x-api-version': CASHFREE_API_VERSION,
+    ...(extra || {}),
+  };
+}
+
+function getCashfreeCustomerDetails(orderData: Record<string, unknown>, uid: string): CashfreeCustomerDetails {
+  const shipping = (orderData.shippingAddress || {}) as Record<string, unknown>;
+  const rawPhone = typeof shipping.mobile === 'string' ? shipping.mobile : '';
+  const phone = rawPhone.replace(/\D/g, '').slice(-10);
+  if (!/^[6-9]\d{9}$/.test(phone)) {
+    throw new HttpsError(
+      'failed-precondition',
+      'A valid 10-digit Indian mobile number is required in the order shipping address for Cashfree checkout.'
+    );
+  }
+
+  const fullName = typeof shipping.fullName === 'string' ? shipping.fullName.trim() : '';
+  const email = typeof shipping.email === 'string' ? shipping.email.trim().toLowerCase() : '';
+  const customer: CashfreeCustomerDetails = {
+    customer_id: uid.slice(0, 50),
+    customer_phone: phone,
+  };
+  if (fullName) customer.customer_name = fullName.slice(0, 100);
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) customer.customer_email = email.slice(0, 100);
+  return customer;
+}
+
+async function fetchCashfreeOrder(
+  orderId: string,
+  mode: 'sandbox' | 'live',
+  clientId: string,
+  clientSecret: string
+): Promise<CashfreeOrderApiResponse> {
+  const resp = await fetch(
+    `${cashfreeApiBaseUrl(mode)}/orders/${encodeURIComponent(orderId)}`,
+    { method: 'GET', headers: cashfreeApiHeaders(clientId, clientSecret) }
+  );
+  if (!resp.ok) {
+    const errBody = await resp.text().catch(() => '');
+    const retryable = [401, 403, 408, 425, 429].includes(resp.status) || resp.status >= 500;
+    throw new HttpsError(
+      retryable ? 'unavailable' : 'failed-precondition',
+      `Failed to inspect Cashfree order ${orderId} (HTTP ${resp.status}): ${errBody.slice(0, 200)}`
+    );
+  }
+  return (await resp.json()) as CashfreeOrderApiResponse;
+}
+
+async function fetchCashfreePaymentsForOrder(
+  orderId: string,
+  mode: 'sandbox' | 'live',
+  clientId: string,
+  clientSecret: string
+): Promise<CashfreePaymentApiResponse[]> {
+  const resp = await fetch(
+    `${cashfreeApiBaseUrl(mode)}/orders/${encodeURIComponent(orderId)}/payments`,
+    { method: 'GET', headers: cashfreeApiHeaders(clientId, clientSecret) }
+  );
+  if (!resp.ok) {
+    const errBody = await resp.text().catch(() => '');
+    const retryable = [401, 403, 408, 425, 429].includes(resp.status) || resp.status >= 500;
+    throw new HttpsError(
+      retryable ? 'unavailable' : 'failed-precondition',
+      `Failed to inspect Cashfree payments for order ${orderId} (HTTP ${resp.status}): ${errBody.slice(0, 200)}`
+    );
+  }
+  const payload = await resp.json();
+  if (!Array.isArray(payload)) {
+    throw new HttpsError('unavailable', 'Cashfree returned an invalid payments response.');
+  }
+  return payload as CashfreePaymentApiResponse[];
+}
+
+async function releaseCashfreeCreationLockSafely(
+  paymentRef: DocumentReference,
+  attemptId: string
+): Promise<void> {
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(paymentRef);
+    if (!snap.exists) return;
+    const data = (snap.data() || {}) as Record<string, unknown>;
+    const lock = data.cashfreeCreationLock as Record<string, unknown> | null | undefined;
+    if (!lock || lock.attemptId !== attemptId || lock.status !== 'creating') return;
+    tx.set(paymentRef, {
+      status: 'Failed',
+      cashfreeCreationLock: null,
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+  });
+}
+
+async function markCashfreeCreationAmbiguousSafely(
+  paymentRef: DocumentReference,
+  attemptId: string,
+  reason: string
+): Promise<void> {
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(paymentRef);
+    if (!snap.exists) return;
+    const data = (snap.data() || {}) as Record<string, unknown>;
+    const lock = data.cashfreeCreationLock as Record<string, unknown> | null | undefined;
+    if (!lock || lock.attemptId !== attemptId) return;
+    tx.set(paymentRef, {
+      status: 'Created',
+      cashfreeCreationLock: {
+        ...lock,
+        status: 'ambiguous',
+        reason: reason.slice(0, 250),
+        markedAmbiguousAtMs: Date.now(),
+      },
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+  });
+}
+
+function constantTimeBase64Equals(provided: string, expectedBase64: string): boolean {
+  const left = Buffer.from(provided.trim(), 'base64');
+  const right = Buffer.from(expectedBase64.trim(), 'base64');
+  if (!left.length || left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
+async function verifyCashfreeOrderPayment(params: {
+  orderId: string;
+  expectedPaymentId?: string;
+  expectedMode?: 'sandbox' | 'live';
+  verifiedVia: 'cashfreeVerifyPayment' | 'cashfreeWebhook';
+  webhookEventId?: string;
+}): Promise<{
+  outcome: 'verified' | 'already_verified';
+  gatewayOrderId: string;
+  gatewayPaymentId: string;
+  amountPaise: number;
+}> {
+  const { orderId, expectedPaymentId, expectedMode, verifiedVia, webhookEventId } = params;
+  const [orderSnap, paymentSnap] = await Promise.all([
+    db.collection('orders').doc(orderId).get(),
+    db.collection('payments').doc(orderId).get(),
+  ]);
+  if (!orderSnap.exists || !paymentSnap.exists) {
+    throw new HttpsError('not-found', 'Cashfree payment order record was not found.');
+  }
+  const orderData = (orderSnap.data() || {}) as Record<string, unknown>;
+  const paymentData = (paymentSnap.data() || {}) as Record<string, unknown>;
+  const gateway = String(paymentData.gateway || '').trim();
+  if (gateway !== 'cashfree_live' && gateway !== 'cashfree_sandbox') {
+    throw new HttpsError('failed-precondition', 'This TapNex order is not bound to a Cashfree payment session.');
+  }
+  const mode: 'sandbox' | 'live' = gateway === 'cashfree_live' ? 'live' : 'sandbox';
+  if (expectedMode && mode !== expectedMode) {
+    throw new HttpsError('permission-denied', 'Cashfree webhook environment does not match the stored payment session.');
+  }
+  const gatewayOrderId = String(paymentData.gatewayOrderId || '').trim();
+  const sessionId = String(paymentData.paymentSessionId || '').trim();
+  const expectedAmountPaise = Number(paymentData.amountPaise);
+  if (
+    !gatewayOrderId ||
+    !sessionId ||
+    !Number.isInteger(expectedAmountPaise) ||
+    expectedAmountPaise < 100 ||
+    orderData.uid !== paymentData.uid
+  ) {
+    throw new HttpsError('failed-precondition', 'Stored Cashfree payment session is incomplete or inconsistent.');
+  }
+  if (orderData.currency !== 'INR') {
+    throw new HttpsError('failed-precondition', 'TapNex order currency must be INR.');
+  }
+
+  const credentials = requireCashfreeApiCredentials(mode);
+  const [cashfreeOrder, payments] = await Promise.all([
+    fetchCashfreeOrder(gatewayOrderId, mode, credentials.clientId, credentials.clientSecret),
+    fetchCashfreePaymentsForOrder(gatewayOrderId, mode, credentials.clientId, credentials.clientSecret),
+  ]);
+  if (
+    cashfreeOrder.order_id !== gatewayOrderId ||
+    cashfreeOrder.order_currency !== 'INR' ||
+    Math.round(Number(cashfreeOrder.order_amount) * 100) !== expectedAmountPaise
+  ) {
+    throw new HttpsError(
+      'permission-denied',
+      'Cashfree order ID, currency, or amount does not match the TapNex payment record.'
+    );
+  }
+  const successfulPayments = payments.filter((payment) => {
+    const paymentId = String(payment.cf_payment_id ?? '').trim();
+    return (
+      paymentId &&
+      payment.order_id === gatewayOrderId &&
+      payment.payment_status === 'SUCCESS'
+    );
+  });
+  // Any order with multiple successful attempts is ambiguous, even when a webhook
+  // names one cf_payment_id. Never fulfill one attempt while another may also have
+  // charged the customer; require manual reconciliation first.
+  if (successfulPayments.length > 1) {
+    throw new HttpsError(
+      'already-exists',
+      'Cashfree reports multiple successful payments for this order. Manual reconciliation is required before fulfillment.'
+    );
+  }
+  const matchingPayment = expectedPaymentId
+    ? successfulPayments.find((payment) => String(payment.cf_payment_id ?? '').trim() === expectedPaymentId)
+    : successfulPayments[0];
+  if (!matchingPayment) {
+    const matchingAttempt = expectedPaymentId
+      ? payments.find((payment) => String(payment.cf_payment_id ?? '').trim() === expectedPaymentId)
+      : payments.find((payment) => ['PENDING', 'NOT_ATTEMPTED', 'ACTIVE', 'PROCESSING'].includes(
+          String(payment.payment_status || '').trim().toUpperCase()
+        )) || payments[0];
+    const currentStatus = String(matchingAttempt?.payment_status || 'PENDING').trim().toUpperCase();
+    const pendingStatuses = new Set(['PENDING', 'NOT_ATTEMPTED', 'ACTIVE', 'PROCESSING']);
+    const isStillPending = !matchingAttempt || pendingStatuses.has(currentStatus);
+    throw new HttpsError(
+      isStillPending ? 'unavailable' : 'failed-precondition',
+      `Cashfree payment is not confirmed as successful yet (status: ${currentStatus}). Do not pay again while payment confirmation is pending.`
+    );
+  }
+
+  const gatewayPaymentId = String(matchingPayment.cf_payment_id ?? '').trim();
+  const paymentAmountPaise = Math.round(Number(matchingPayment.payment_amount) * 100);
+  const paymentOrderAmountPaise =
+    typeof matchingPayment.order_amount === 'number'
+      ? Math.round(matchingPayment.order_amount * 100)
+      : expectedAmountPaise;
+  const paymentOrderCurrency =
+    typeof matchingPayment.order_currency === 'string'
+      ? matchingPayment.order_currency
+      : 'INR';
+  if (
+    !gatewayPaymentId ||
+    matchingPayment.payment_currency !== 'INR' ||
+    paymentOrderCurrency !== 'INR' ||
+    paymentAmountPaise !== expectedAmountPaise ||
+    paymentOrderAmountPaise !== expectedAmountPaise ||
+    (matchingPayment.is_captured === false)
+  ) {
+    throw new HttpsError(
+      'permission-denied',
+      'Cashfree payment order, currency, capture state, or amount does not match the TapNex order.'
+    );
+  }
+
+  const txResult = await db.runTransaction((tx) =>
+    applyVerifiedPaymentInTransaction({
+      tx,
+      orderId,
+      gatewayOrderId,
+      gatewayPaymentId,
+      expectedAmountPaise,
+      verifiedVia,
+      gateway,
+      ...(webhookEventId ? { webhookEventId } : {}),
+    })
+  );
+  if (txResult.outcome === 'conflict') {
+    throw new HttpsError('already-exists', txResult.reason || 'Conflicting Cashfree payment detected.');
+  }
+  if (txResult.outcome === 'terminal_ignored') {
+    throw new HttpsError('failed-precondition', txResult.reason || 'Order is in a terminal state.');
+  }
+  return {
+    outcome: txResult.outcome === 'already_verified' ? 'already_verified' : 'verified',
+    gatewayOrderId,
+    gatewayPaymentId,
+    amountPaise: expectedAmountPaise,
+  };
+}
+
+type PaymentProviderId = 'razorpay' | 'cashfree' | 'easebuzz';
+
+type PaymentGatewayMode = `${PaymentProviderId}_${'live' | 'sandbox'}`;
+
+type PaymentVerificationSource =
+  | 'verifyPayment'
+  | 'razorpayWebhook'
+  | 'cashfreeVerifyPayment'
+  | 'cashfreeWebhook'
+  | 'easebuzzCallback';
+
 async function applyVerifiedPaymentInTransaction(params: {
   tx: Transaction;
   orderId: string;
   gatewayOrderId: string;
   gatewayPaymentId: string;
   expectedAmountPaise: number;
-  verifiedVia: 'verifyPayment' | 'razorpayWebhook';
+  verifiedVia: PaymentVerificationSource;
+  gateway?: PaymentGatewayMode;
   webhookEventId?: string;
-}): Promise<{ outcome: 'verified' | 'already_verified' | 'conflict' | 'terminal_ignored'; reason?: string }> {
-  const { tx, orderId, gatewayOrderId, gatewayPaymentId, expectedAmountPaise, verifiedVia, webhookEventId } = params;
+}): Promise<{
+  outcome: 'verified' | 'already_verified' | 'conflict' | 'terminal_ignored';
+  reason?: string;
+}> {
+  const {
+    tx,
+    orderId,
+    gatewayOrderId,
+    gatewayPaymentId,
+    expectedAmountPaise,
+    verifiedVia,
+    webhookEventId,
+  } = params;
+
+  // Existing Razorpay callers remain compatible while new providers pass
+  // their own explicit live/sandbox gateway mode.
+  const gateway: PaymentGatewayMode = params.gateway ?? 'razorpay_live';
+
+  const provider: PaymentProviderId = gateway.startsWith('cashfree_')
+    ? 'cashfree'
+    : gateway.startsWith('easebuzz_')
+      ? 'easebuzz'
+      : 'razorpay';
+
+  if (
+    !Number.isInteger(expectedAmountPaise) ||
+    expectedAmountPaise < 100 ||
+    !gatewayOrderId.trim() ||
+    !gatewayPaymentId.trim()
+  ) {
+    throw new HttpsError(
+      'invalid-argument',
+      'Verified payment requires valid gateway order/payment references and an integer amount of at least 100 paise.'
+    );
+  }
+
+  // Keep provider-specific payment-ID namespaces separate. Razorpay retains
+  // its existing collection so existing records and tests remain compatible.
+  const usedPaymentCollection =
+    provider === 'razorpay'
+      ? 'razorpayPayments'
+      : provider === 'cashfree'
+        ? 'cashfreePayments'
+        : 'easebuzzPayments';
+
   const orderRef = db.collection('orders').doc(orderId);
   const paymentRef = db.collection('payments').doc(orderId);
-  const usedPaymentRef = db.collection('razorpayPayments').doc(gatewayPaymentId);
+  const usedPaymentRef = db
+    .collection(usedPaymentCollection)
+    .doc(gatewayPaymentId);
 
   const [orderSnap, paymentSnap, usedPaymentSnap] = await Promise.all([
     tx.get(orderRef),
@@ -1022,37 +1422,163 @@ async function applyVerifiedPaymentInTransaction(params: {
   if (!orderSnap.exists) {
     throw new HttpsError('not-found', `Order ${orderId} not found.`);
   }
+
   const orderData = (orderSnap.data() || {}) as Record<string, unknown>;
 
-  if (usedPaymentSnap.exists && usedPaymentSnap.data()?.orderId !== orderId) {
+  const usedPaymentData = usedPaymentSnap.exists
+    ? ((usedPaymentSnap.data() || {}) as Record<string, unknown>)
+    : {};
+  const usedPaymentOrderId = String(usedPaymentData.orderId || '').trim();
+  const usedPaymentGateway = String(usedPaymentData.gateway || '').trim();
+  const usedPaymentGatewayOrderId = String(
+    usedPaymentData.gatewayOrderId || ''
+  ).trim();
+
+  if (
+    usedPaymentSnap.exists &&
+    (
+      usedPaymentOrderId !== orderId ||
+      (usedPaymentGateway && usedPaymentGateway !== gateway) ||
+      (usedPaymentGatewayOrderId && usedPaymentGatewayOrderId !== gatewayOrderId)
+    )
+  ) {
     return {
       outcome: 'conflict',
-      reason: `Razorpay payment ${gatewayPaymentId} is already bound to order ${String(usedPaymentSnap.data()?.orderId)}.`,
+      reason: `${provider} payment ${gatewayPaymentId} is already bound to a different order or gateway session.`,
     };
   }
 
   const currentOrderStatus = String(orderData.orderStatus || '').trim();
   const currentPaymentStatus = String(orderData.paymentStatus || '').trim();
 
-  if (currentOrderStatus === 'Cancelled' || currentOrderStatus === 'Refunded' || currentPaymentStatus === 'Refunded') {
+  if (
+    currentOrderStatus === 'Cancelled' ||
+    currentOrderStatus === 'Refunded' ||
+    currentPaymentStatus === 'Refunded'
+  ) {
     return {
       outcome: 'terminal_ignored',
       reason: `Order ${orderId} has terminal status (${currentOrderStatus || currentPaymentStatus}).`,
     };
   }
 
-  const existingOrderPaymentId = String(orderData.razorpayPaymentId || '').trim();
-  const existingPaymentDocId = paymentSnap.exists ? String(paymentSnap.data()?.gatewayPaymentId || '').trim() : '';
-  const paymentDocStatus = paymentSnap.exists ? String(paymentSnap.data()?.status || '').trim() : '';
+  const existingPaymentData = paymentSnap.exists
+    ? ((paymentSnap.data() || {}) as Record<string, unknown>)
+    : {};
+  const existingPaymentDocId = String(
+    existingPaymentData.gatewayPaymentId || ''
+  ).trim();
+  const existingPaymentGateway = String(
+    existingPaymentData.gateway || ''
+  ).trim();
+  const existingPaymentGatewayOrderId = String(
+    existingPaymentData.gatewayOrderId || ''
+  ).trim();
+  const paymentDocStatus = String(existingPaymentData.status || '').trim();
 
-  if (currentPaymentStatus === 'Verified' || currentPaymentStatus === 'Completed') {
-    const existingBoundId = existingOrderPaymentId || existingPaymentDocId;
-    if (existingBoundId && existingBoundId !== gatewayPaymentId) {
+  const legacyRazorpayOrderId = String(
+    orderData.razorpayOrderId || ''
+  ).trim();
+  const legacyRazorpayPaymentId = String(
+    orderData.razorpayPaymentId || ''
+  ).trim();
+  const existingOrderGateway = String(
+    orderData.paymentGateway || ''
+  ).trim();
+  const existingGenericGatewayOrderId = String(
+    orderData.gatewayOrderId || ''
+  ).trim();
+  const existingGenericGatewayPaymentId = String(
+    orderData.gatewayPaymentId || ''
+  ).trim();
+
+  if (existingOrderGateway && existingOrderGateway !== gateway) {
+    return {
+      outcome: 'conflict',
+      reason: `Order ${orderId} is already assigned to ${existingOrderGateway}, not ${gateway}.`,
+    };
+  }
+
+  // The canonical payment record must remain bound to its original
+  // gateway order session. Never accept a callback for another session.
+  if (
+    paymentSnap.exists &&
+    existingPaymentGatewayOrderId &&
+    existingPaymentGatewayOrderId !== gatewayOrderId
+  ) {
+    return {
+      outcome: 'conflict',
+      reason: `Payment record payments/${orderId} is bound to a different gateway order ID.`,
+    };
+  }
+
+  if (
+    (existingGenericGatewayOrderId && existingGenericGatewayOrderId !== gatewayOrderId) ||
+    (existingGenericGatewayPaymentId && existingGenericGatewayPaymentId !== gatewayPaymentId)
+  ) {
+    return {
+      outcome: 'conflict',
+      reason: `Order ${orderId} has gateway references that do not match this payment callback.`,
+    };
+  }
+
+  if (
+    provider === 'razorpay' &&
+    legacyRazorpayOrderId &&
+    legacyRazorpayOrderId !== gatewayOrderId
+  ) {
+    return {
+      outcome: 'conflict',
+      reason: `Order ${orderId} has a different previously issued Razorpay order ID.`,
+    };
+  }
+
+  // A payment record belongs to one gateway session only. Do not allow a
+  // callback from a different provider/mode to complete that same order.
+  if (
+    paymentSnap.exists &&
+    (
+      (existingPaymentGateway && existingPaymentGateway !== gateway) ||
+      (!existingPaymentGateway && provider !== 'razorpay')
+    )
+  ) {
+    return {
+      outcome: 'conflict',
+      reason: `Order ${orderId} is already bound to a different or unidentified payment gateway session.`,
+    };
+  }
+
+  // A previously-issued Razorpay session must be reconciled before another
+  // provider can complete this order. Never silently switch a live attempt.
+  if (
+    provider !== 'razorpay' &&
+    (legacyRazorpayOrderId || legacyRazorpayPaymentId)
+  ) {
+    return {
+      outcome: 'conflict',
+      reason: `Order ${orderId} has an existing Razorpay payment reference requiring reconciliation.`,
+    };
+  }
+
+  const existingOrderPaymentId =
+    provider === 'razorpay' ? legacyRazorpayPaymentId : '';
+
+  if (
+    currentPaymentStatus === 'Verified' ||
+    currentPaymentStatus === 'Completed'
+  ) {
+    const existingBoundId =
+      existingOrderPaymentId || existingPaymentDocId || existingGenericGatewayPaymentId;
+
+    // A paid order with no persisted payment identity cannot safely be
+    // treated as an idempotent retry; require reconciliation instead.
+    if (!existingBoundId || existingBoundId !== gatewayPaymentId) {
       return {
         outcome: 'conflict',
-        reason: `Order ${orderId} is already paid with a different Razorpay payment ID (${existingBoundId}).`,
+        reason: `Order ${orderId} is already paid with a different or unidentified payment ID.`,
       };
     }
+
     return { outcome: 'already_verified' };
   }
 
@@ -1064,19 +1590,30 @@ async function applyVerifiedPaymentInTransaction(params: {
   ) {
     return {
       outcome: 'conflict',
-      reason: `Payment record payments/${orderId} is already verified with payment ID (${existingPaymentDocId}).`,
+      reason: `Payment record payments/${orderId} is already verified with another payment ID.`,
     };
   }
 
-  const profileId = typeof orderData.profileId === 'string' ? orderData.profileId.trim() : '';
-  const profileRef = profileId && profileId !== 'shop_cart' ? db.collection('profiles').doc(profileId) : null;
+  const profileId =
+    typeof orderData.profileId === 'string'
+      ? orderData.profileId.trim()
+      : '';
+  const profileRef =
+    profileId && profileId !== 'shop_cart'
+      ? db.collection('profiles').doc(profileId)
+      : null;
   const profileSnap = profileRef ? await tx.get(profileRef) : null;
 
   const resolvedSlug = sanitizeSlug(
-    orderData.profileSlug || (profileSnap?.exists ? profileSnap.data()?.slug : '')
+    orderData.profileSlug ||
+      (profileSnap?.exists ? profileSnap.data()?.slug : '')
   );
-  const publicProfileRef = resolvedSlug ? db.collection('publicProfiles').doc(resolvedSlug) : null;
-  const publicProfileSnap = publicProfileRef ? await tx.get(publicProfileRef) : null;
+  const publicProfileRef = resolvedSlug
+    ? db.collection('publicProfiles').doc(resolvedSlug)
+    : null;
+  const publicProfileSnap = publicProfileRef
+    ? await tx.get(publicProfileRef)
+    : null;
 
   const now = FieldValue.serverTimestamp();
   const amountInr = Math.round(expectedAmountPaise) / 100;
@@ -1084,9 +1621,11 @@ async function applyVerifiedPaymentInTransaction(params: {
     ? currentOrderStatus
     : 'Payment Successful';
 
+  // Persist the provider-scoped payment identity for replay protection.
   tx.set(
     usedPaymentRef,
     {
+      gateway,
       gatewayPaymentId,
       gatewayOrderId,
       orderId,
@@ -1100,13 +1639,14 @@ async function applyVerifiedPaymentInTransaction(params: {
     { merge: true }
   );
 
+  // Keep one canonical payment record per TapNex order, irrespective of provider.
   tx.set(
     paymentRef,
     {
       paymentId: orderId,
       orderId,
       uid: orderData.uid || '',
-      gateway: 'razorpay_live',
+      gateway,
       gatewayOrderId,
       gatewayPaymentId,
       signatureVerified: true,
@@ -1123,17 +1663,32 @@ async function applyVerifiedPaymentInTransaction(params: {
     { merge: true }
   );
 
+  // Store provider-neutral references for new integrations while retaining
+  // Razorpay legacy fields for existing consumers and historical records.
   tx.update(orderRef, {
     paymentStatus: 'Verified',
     orderStatus: nextOrderStatus,
-    razorpayOrderId: gatewayOrderId,
-    razorpayPaymentId: gatewayPaymentId,
-    razorpayAmountPaise: expectedAmountPaise,
-    razorpayCurrency: 'INR',
+    paymentGateway: gateway,
+    gatewayOrderId,
+    gatewayPaymentId,
+    gatewayAmountPaise: expectedAmountPaise,
+    gatewayCurrency: 'INR',
+    ...(provider === 'razorpay'
+      ? {
+          razorpayOrderId: gatewayOrderId,
+          razorpayPaymentId: gatewayPaymentId,
+          razorpayAmountPaise: expectedAmountPaise,
+          razorpayCurrency: 'INR',
+        }
+      : {}),
     updatedAt: now,
   });
 
-  if (profileRef && profileSnap?.exists && !profileSnap.data()?.adminDisabled) {
+  if (
+    profileRef &&
+    profileSnap?.exists &&
+    !profileSnap.data()?.adminDisabled
+  ) {
     tx.update(profileRef, {
       paymentConfirmed: true,
       isPublic: true,
@@ -1141,7 +1696,11 @@ async function applyVerifiedPaymentInTransaction(params: {
     });
   }
 
-  if (publicProfileRef && publicProfileSnap?.exists && !publicProfileSnap.data()?.adminDisabled) {
+  if (
+    publicProfileRef &&
+    publicProfileSnap?.exists &&
+    !publicProfileSnap.data()?.adminDisabled
+  ) {
     tx.update(publicProfileRef, {
       paymentConfirmed: true,
       isPublic: true,
@@ -1197,6 +1756,400 @@ async function markOrderCreationAmbiguousSafely(
     });
   });
 }
+
+// Cashfree hosted-checkout order creation. Razorpay remains independently available.
+export const createCashfreePaymentOrder = onCall(
+  { secrets: [cashfreeSandboxClientId, cashfreeSandboxClientSecret, cashfreeLiveClientId, cashfreeLiveClientSecret] },
+  async (req) => {
+    if (!req.auth) throw new HttpsError('unauthenticated', 'Auth required.');
+    const uid = req.auth.uid;
+    const orderId = typeof req.data?.orderId === 'string' ? req.data.orderId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{3,45}$/.test(orderId)) {
+      throw new HttpsError('invalid-argument', 'Cashfree requires a valid orderId of 3–45 alphanumeric, underscore, or hyphen characters.');
+    }
+
+    const orderRef = db.collection('orders').doc(orderId);
+    const paymentRef = db.collection('payments').doc(orderId);
+    const orderSnap = await orderRef.get();
+    if (!orderSnap.exists) throw new HttpsError('not-found', 'Order not found.');
+    const orderData = (orderSnap.data() || {}) as Record<string, unknown>;
+    if (orderData.uid !== uid) throw new HttpsError('permission-denied', 'You do not own this order.');
+
+    const pricing = await computeAuthoritativeOrderPricing(orderId, orderData, uid, 'cashfree');
+    const mode = pricing.gatewayMode || 'sandbox';
+    const gateway = `cashfree_${mode}` as PaymentGatewayMode;
+    const credentials = requireCashfreeApiCredentials(mode);
+    const customerDetails = getCashfreeCustomerDetails(orderData, uid);
+    const attemptId = crypto.randomUUID();
+    const idempotencyKey = crypto.randomUUID();
+    const nowMs = Date.now();
+
+    const preflight = await db.runTransaction(async (tx) => {
+      const [latestOrderSnap, latestPaymentSnap] = await Promise.all([
+        tx.get(orderRef),
+        tx.get(paymentRef),
+      ]);
+      if (!latestOrderSnap.exists) throw new HttpsError('not-found', 'Order not found.');
+      const latestOrder = (latestOrderSnap.data() || {}) as Record<string, unknown>;
+      if (latestOrder.uid !== uid) throw new HttpsError('permission-denied', 'You do not own this order.');
+      const paymentStatus = String(latestOrder.paymentStatus || '').trim();
+      const orderStatus = String(latestOrder.orderStatus || '').trim();
+      if (TERMINAL_PAYMENT_STATUSES.has(paymentStatus)) {
+        throw new HttpsError('failed-precondition', `Order ${orderId} already reached paymentStatus "${paymentStatus}".`);
+      }
+      if (!ELIGIBLE_CHECKOUT_PAYMENT_STATUSES.has(paymentStatus) || !ELIGIBLE_CHECKOUT_ORDER_STATUSES.has(orderStatus)) {
+        throw new HttpsError('failed-precondition', `Order ${orderId} is not eligible for checkout.`);
+      }
+      const existingRazorpayOrderId = String(latestOrder.razorpayOrderId || '').trim();
+      if (existingRazorpayOrderId) {
+        throw new HttpsError('failed-precondition', 'This order already has a Razorpay payment session. Reconcile that attempt before switching to Cashfree.');
+      }
+
+      const paymentData = latestPaymentSnap.exists
+        ? ((latestPaymentSnap.data() || {}) as Record<string, unknown>)
+        : {};
+      if (latestPaymentSnap.exists) {
+        const existingGateway = String(paymentData.gateway || '').trim();
+        if (existingGateway && existingGateway !== gateway) {
+          throw new HttpsError('failed-precondition', `Order is already assigned to ${existingGateway}; it cannot be switched to ${gateway} automatically.`);
+        }
+        const existingOrderId = String(paymentData.gatewayOrderId || '').trim();
+        const existingSession = String(paymentData.paymentSessionId || '').trim();
+        if (existingOrderId && existingSession) {
+          return {
+            mode: 'inspect_existing' as const,
+            gatewayOrderId: existingOrderId,
+            paymentSessionId: existingSession,
+          };
+        }
+        const existingLock = paymentData.cashfreeCreationLock as Record<string, unknown> | null | undefined;
+        if (existingLock && typeof existingLock === 'object') {
+          const lockStatus = String(existingLock.status || '').trim();
+          const expiresAtMs = Number(existingLock.expiresAtMs || 0);
+          if (lockStatus === 'ambiguous' || (lockStatus === 'creating' && (!Number.isFinite(expiresAtMs) || nowMs >= expiresAtMs))) {
+            tx.set(paymentRef, {
+              cashfreeCreationLock: {
+                ...existingLock,
+                status: 'ambiguous',
+                reason: 'Previous Cashfree order creation attempt expired without a persisted payment session.',
+                markedAmbiguousAtMs: nowMs,
+              },
+              updatedAt: FieldValue.serverTimestamp(),
+            }, { merge: true });
+            return { mode: 'ambiguous_blocked' as const };
+          }
+          if (lockStatus === 'creating') {
+            throw new HttpsError('aborted', `Cashfree order creation is already in progress for order ${orderId}.`);
+          }
+        }
+        if (String(paymentData.status || '').trim() !== 'Failed') {
+          throw new HttpsError('failed-precondition', 'An incomplete Cashfree payment record exists and requires reconciliation before a new attempt.');
+        }
+      }
+
+      tx.set(paymentRef, {
+        paymentId: orderId,
+        orderId,
+        uid,
+        gateway,
+        amount: pricing.total,
+        amountPaise: pricing.amountPaise,
+        currency: 'INR',
+        status: 'Creating',
+        signatureVerified: false,
+        cashfreeCreationLock: {
+          attemptId,
+          idempotencyKey,
+          status: 'creating',
+          acquiredAtMs: nowMs,
+          expiresAtMs: nowMs + CASHFREE_CREATION_LOCK_TTL_MS,
+          amountPaise: pricing.amountPaise,
+        },
+        updatedAt: FieldValue.serverTimestamp(),
+        ...(latestPaymentSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
+      }, { merge: true });
+      return { mode: 'create_new' as const };
+    });
+
+    if (preflight.mode === 'ambiguous_blocked') {
+      throw new HttpsError('failed-precondition', 'Previous Cashfree order creation is in an ambiguous state and requires reconciliation. No replacement payment was created.');
+    }
+
+    if (preflight.mode === 'inspect_existing') {
+      const existingOrder = await fetchCashfreeOrder(
+        preflight.gatewayOrderId,
+        mode,
+        credentials.clientId,
+        credentials.clientSecret
+      );
+      if (
+        existingOrder.order_id !== preflight.gatewayOrderId ||
+        Number(existingOrder.order_amount) !== pricing.total ||
+        existingOrder.order_currency !== 'INR' ||
+        existingOrder.order_status !== 'ACTIVE'
+      ) {
+        throw new HttpsError('failed-precondition', `Existing Cashfree order ${preflight.gatewayOrderId} is not reusable; status="${String(existingOrder.order_status)}". Reconcile it before retrying.`);
+      }
+      return {
+        gatewayOrderId: preflight.gatewayOrderId,
+        paymentSessionId: preflight.paymentSessionId,
+        amountPaise: pricing.amountPaise,
+        currency: 'INR' as const,
+        mode,
+        subtotal: pricing.subtotal,
+        tax: pricing.tax,
+        shipping: pricing.shipping,
+        total: pricing.total,
+        reused: true,
+      };
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(`${cashfreeApiBaseUrl(mode)}/orders`, {
+        method: 'POST',
+        headers: cashfreeApiHeaders(credentials.clientId, credentials.clientSecret, {
+          'x-idempotency-key': idempotencyKey,
+        }),
+        body: JSON.stringify({
+          order_id: orderId,
+          order_amount: pricing.total,
+          order_currency: 'INR',
+          customer_details: customerDetails,
+          order_note: `TapNex order ${String(orderData.orderNumber || orderId)}`.slice(0, 200),
+          order_tags: { tapnex_order_id: orderId, order_source: String(pricing.orderSource) },
+        }),
+      });
+    } catch (networkErr) {
+      const message = networkErr instanceof Error ? networkErr.message : String(networkErr || 'Network error');
+      await markCashfreeCreationAmbiguousSafely(paymentRef, attemptId, `Cashfree order creation network failure: ${message}`).catch(() => null);
+      throw new HttpsError('failed-precondition', 'Cashfree order creation ended in an ambiguous state. Do not retry or switch gateways until the attempt is reconciled.');
+    }
+
+    if (!response.ok) {
+      const errorBody = await response.text().catch(() => '');
+      if (response.status >= 500 || response.status === 409) {
+        await markCashfreeCreationAmbiguousSafely(paymentRef, attemptId, `Cashfree API returned HTTP ${response.status}: ${errorBody.slice(0, 180)}`).catch(() => null);
+      } else {
+        await releaseCashfreeCreationLockSafely(paymentRef, attemptId).catch(() => null);
+      }
+      throw new HttpsError('failed-precondition', `Cashfree Orders API error (HTTP ${response.status}): ${errorBody.slice(0, 200)}`);
+    }
+
+    let cashfreeOrder: CashfreeOrderApiResponse;
+    try {
+      cashfreeOrder = (await response.json()) as CashfreeOrderApiResponse;
+    } catch {
+      await markCashfreeCreationAmbiguousSafely(paymentRef, attemptId, 'Cashfree returned HTTP 200 with unparseable JSON.').catch(() => null);
+      throw new HttpsError('failed-precondition', 'Cashfree returned an unparseable order response; the attempt is marked ambiguous.');
+    }
+
+    const cashfreeOrderId = String(cashfreeOrder.order_id || '').trim();
+    const paymentSessionId = String(cashfreeOrder.payment_session_id || '').trim();
+    if (
+      cashfreeOrderId !== orderId ||
+      !paymentSessionId ||
+      Number(cashfreeOrder.order_amount) !== pricing.total ||
+      cashfreeOrder.order_currency !== 'INR' ||
+      cashfreeOrder.order_status !== 'ACTIVE'
+    ) {
+      await markCashfreeCreationAmbiguousSafely(paymentRef, attemptId, 'Cashfree returned HTTP 200 with a missing or mismatched order/session/amount response.').catch(() => null);
+      throw new HttpsError('failed-precondition', 'Cashfree returned an invalid or mismatched order response; the attempt is marked ambiguous.');
+    }
+
+    try {
+      await db.runTransaction(async (tx) => {
+        const [latestOrderSnap, latestPaymentSnap] = await Promise.all([
+          tx.get(orderRef),
+          tx.get(paymentRef),
+        ]);
+        if (!latestOrderSnap.exists || !latestPaymentSnap.exists) {
+          throw new HttpsError('not-found', 'TapNex order/payment record disappeared during Cashfree initialization.');
+        }
+        const latestOrder = (latestOrderSnap.data() || {}) as Record<string, unknown>;
+        const latestPayment = (latestPaymentSnap.data() || {}) as Record<string, unknown>;
+        const lock = latestPayment.cashfreeCreationLock as Record<string, unknown> | null | undefined;
+        if (
+          latestOrder.uid !== uid ||
+          latestPayment.gateway !== gateway ||
+          !lock ||
+          lock.attemptId !== attemptId ||
+          lock.status !== 'creating' ||
+          String(latestPayment.gatewayOrderId || '').trim()
+        ) {
+          throw new HttpsError('aborted', 'Cashfree order creation no longer owns the payment record lock.');
+        }
+        tx.set(paymentRef, {
+          gateway,
+          gatewayOrderId: cashfreeOrderId,
+          cashfreeOrderId,
+          paymentSessionId,
+          amount: pricing.total,
+          amountPaise: pricing.amountPaise,
+          currency: 'INR',
+          status: 'Created',
+          signatureVerified: false,
+          cashfreeCreationLock: null,
+          subtotal: pricing.subtotal,
+          tax: pricing.tax,
+          shipping: pricing.shipping,
+          total: pricing.total,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+      });
+    } catch (persistErr) {
+      await markCashfreeCreationAmbiguousSafely(paymentRef, attemptId, `Cashfree order ${cashfreeOrderId} created externally but Firestore persistence failed.`).catch(() => null);
+      throw persistErr;
+    }
+
+    return {
+      gatewayOrderId: cashfreeOrderId,
+      paymentSessionId,
+      amountPaise: pricing.amountPaise,
+      currency: 'INR' as const,
+      mode,
+      subtotal: pricing.subtotal,
+      tax: pricing.tax,
+      shipping: pricing.shipping,
+      total: pricing.total,
+      reused: false,
+    };
+  }
+);
+
+// Verify Cashfree from its server-side payment API. Browser checkout results are never trusted.
+export const verifyCashfreePayment = onCall(
+  { secrets: [cashfreeSandboxClientId, cashfreeSandboxClientSecret, cashfreeLiveClientId, cashfreeLiveClientSecret] },
+  async (req) => {
+    if (!req.auth) throw new HttpsError('unauthenticated', 'Auth required.');
+    const orderId = typeof req.data?.orderId === 'string' ? req.data.orderId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{3,45}$/.test(orderId)) {
+      throw new HttpsError('invalid-argument', 'Valid orderId is required.');
+    }
+    const orderSnap = await db.collection('orders').doc(orderId).get();
+    if (!orderSnap.exists) throw new HttpsError('not-found', 'Order not found.');
+    if (orderSnap.data()?.uid !== req.auth.uid) {
+      throw new HttpsError('permission-denied', 'You do not own this order.');
+    }
+    const result = await verifyCashfreeOrderPayment({
+      orderId,
+      verifiedVia: 'cashfreeVerifyPayment',
+    });
+    return {
+      verified: true,
+      alreadyVerified: result.outcome === 'already_verified',
+      orderId,
+      gatewayOrderId: result.gatewayOrderId,
+      gatewayPaymentId: result.gatewayPaymentId,
+      amountPaise: result.amountPaise,
+    };
+  }
+);
+
+// Cashfree webhook signature is HMAC-SHA256(timestamp + exact raw body), Base64 encoded.
+export const cashfreeWebhook = onRequest(
+  { secrets: [cashfreeSandboxClientId, cashfreeSandboxClientSecret, cashfreeLiveClientId, cashfreeLiveClientSecret] },
+  async (req, res) => {
+    if (req.method !== 'POST') {
+      res.status(405).json({ error: 'Method not allowed' });
+      return;
+    }
+    const rawBody = Buffer.isBuffer(req.rawBody)
+      ? req.rawBody
+      : typeof req.rawBody === 'string'
+        ? Buffer.from(req.rawBody, 'utf8')
+        : null;
+    const signatureHeader = req.headers['x-webhook-signature'];
+    const timestampHeader = req.headers['x-webhook-timestamp'];
+    const signature = (Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader || '').toString().trim();
+    const timestamp = (Array.isArray(timestampHeader) ? timestampHeader[0] : timestampHeader || '').toString().trim();
+    if (!rawBody || !signature || !timestamp) {
+      res.status(401).json({ error: 'Missing Cashfree webhook signature, timestamp, or raw body.' });
+      return;
+    }
+    const signaturePayload = `${timestamp}${rawBody.toString('utf8')}`;
+    const webhookSecretCandidates = [
+      { mode: 'sandbox' as const, secret: cashfreeSandboxClientSecret.value().trim() },
+      { mode: 'live' as const, secret: cashfreeLiveClientSecret.value().trim() },
+    ].filter((candidate) => candidate.secret);
+    if (webhookSecretCandidates.length === 0) {
+      res.status(500).json({ error: 'Cashfree Secret Manager credentials are not configured.' });
+      return;
+    }
+    const matchedWebhookMode = webhookSecretCandidates.find((candidate) => {
+      const expectedSignature = crypto
+        .createHmac('sha256', candidate.secret)
+        .update(signaturePayload)
+        .digest('base64');
+      return constantTimeBase64Equals(signature, expectedSignature);
+    })?.mode;
+    if (!matchedWebhookMode) {
+      res.status(401).json({ error: 'Invalid Cashfree webhook signature.' });
+      return;
+    }
+
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>;
+    } catch {
+      res.status(400).json({ error: 'Malformed Cashfree webhook JSON payload.' });
+      return;
+    }
+    const eventType = String(payload.type || payload.event_type || payload.event || '').trim();
+    if (eventType !== 'PAYMENT_SUCCESS_WEBHOOK') {
+      res.status(200).json({ received: true, ignored: true, eventType: eventType || 'unknown' });
+      return;
+    }
+    const data = (payload.data || {}) as Record<string, unknown>;
+    const orderEntity = (data.order || {}) as Record<string, unknown>;
+    const paymentEntity = (data.payment || {}) as Record<string, unknown>;
+    const orderId = String(orderEntity.order_id || '').trim();
+    const paymentId = String(paymentEntity.cf_payment_id ?? '').trim();
+    if (!/^[a-zA-Z0-9_-]{3,45}$/.test(orderId) || !paymentId) {
+      res.status(400).json({ error: 'Cashfree success webhook is missing a valid order_id or cf_payment_id.' });
+      return;
+    }
+    if (String(paymentEntity.payment_status || '').trim() !== 'SUCCESS') {
+      res.status(200).json({ received: true, ignored: true, reason: 'Payment is not successful.' });
+      return;
+    }
+    try {
+      const result = await verifyCashfreeOrderPayment({
+        orderId,
+        expectedPaymentId: paymentId,
+        expectedMode: matchedWebhookMode,
+        verifiedVia: 'cashfreeWebhook',
+        webhookEventId: `cashfree_${paymentId}`,
+      });
+      res.status(200).json({ received: true, verified: true, alreadyVerified: result.outcome === 'already_verified' });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Cashfree webhook processing failed.';
+      const rawCode = err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code || '').replace(/^functions\//, '')
+        : '';
+      const permanentCodes = new Set([
+        'already-exists',
+        'failed-precondition',
+        'permission-denied',
+        'not-found',
+        'invalid-argument',
+        'unauthenticated',
+      ]);
+      const credentialsMissing = rawCode === 'failed-precondition' &&
+        /credentials .* are not configured in Secret Manager/i.test(message);
+      if (permanentCodes.has(rawCode) && !credentialsMissing) {
+        // Acknowledge terminal mismatches to stop endless provider retries, but do
+        // not mark the order paid. Operations must reconcile these cases manually.
+        console.error('Cashfree webhook requires manual reconciliation:', message);
+        res.status(200).json({ received: true, verified: false, manualReviewRequired: true });
+        return;
+      }
+      // Provider/network/Firestore transient failures return 5xx so Cashfree retries.
+      console.error('Cashfree webhook processing error (retryable):', message);
+      res.status(500).json({ error: 'Cashfree webhook could not be processed safely.' });
+    }
+  }
+);
 
 // 6. createPaymentOrder
 export const createPaymentOrder = onCall(

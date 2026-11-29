@@ -100,6 +100,11 @@ async function seedData() {
       db.doc(`users/${IDS.customer}`).set({ uid: IDS.customer, role: 'USER', status: 'Active' }),
       db.doc(`users/${IDS.otherCustomer}`).set({ uid: IDS.otherCustomer, role: 'USER', status: 'Active' }),
       db.doc(`users/${IDS.admin}`).set({ uid: IDS.admin, role: 'ADMIN', status: 'Active' }),
+      db.doc(`users/${IDS.printer}`).set({
+        uid: IDS.printer,
+        role: 'PRINTER',
+        status: 'Active',
+      }),
       db.doc(`admins/${IDS.admin}`).set({
         uid: IDS.admin,
         email: 'admin@example.test',
@@ -421,6 +426,88 @@ describe('TapNex Firestore Security Rules — local Emulator', () => {
     await assertFails(db.doc(`qrCodes/${IDS.qr}`).delete());
   });
 
+  it('restricts payment gateway settings changes to SuperAdmin', async () => {
+    const now = new Date('2026-01-01T00:00:00.000Z');
+
+    const validSettings = {
+      settingId: 'global',
+      companyName: 'TapNex',
+      supportEmail: 'support@tapnex.in',
+      multipleProfilesEnabled: true,
+      allowCustomerQrView: false,
+      baseCardPriceInr: 999,
+      taxRatePercent: 18,
+      shippingFeeInr: 99,
+      updatedAt: now,
+    };
+
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+
+      await db.doc('appSettings/global').set(validSettings);
+
+      await db.doc('admins/superadmin1').set({
+        uid: 'superadmin1',
+        email: 'superadmin@example.test',
+        role: 'SUPERADMIN',
+        active: true,
+        updatedAt: now,
+      });
+    });
+
+    const adminDb = adminContext().firestore();
+
+    // Regular Admin cannot change payment gateway configuration.
+    await assertFails(
+      adminDb.doc('appSettings/global').update({
+        paymentGateways: {
+          razorpay: { enabled: false },
+          cashfree: { enabled: true },
+          easebuzz: { enabled: false },
+        },
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      }),
+    );
+
+    // Regular Admin can still update permitted platform settings.
+    await assertSucceeds(
+      adminDb.doc('appSettings/global').update({
+        supportEmail: 'help@tapnex.in',
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      }),
+    );
+
+    // Regular Admin cannot create settings containing payment gateways.
+    await assertFails(
+      adminDb.doc('appSettings/admin-created').set({
+        ...validSettings,
+        settingId: 'admin-created',
+        paymentGateways: {
+          cashfree: { enabled: true },
+        },
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      }),
+    );
+
+    const superAdminDb = testEnv
+      .authenticatedContext('superadmin1', {
+        email: 'superadmin@example.test',
+        email_verified: true,
+      })
+      .firestore();
+
+    // SuperAdmin can update payment gateway configuration.
+    await assertSucceeds(
+      superAdminDb.doc('appSettings/global').update({
+        paymentGateways: {
+          razorpay: { enabled: true },
+          cashfree: { enabled: true },
+          easebuzz: { enabled: true },
+        },
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      }),
+    );
+  });
   it('rejects an unverified administrator browser session', async () => {
     const unverifiedAdmin = testEnv.authenticatedContext(IDS.admin, {
       email: 'admin@example.test',

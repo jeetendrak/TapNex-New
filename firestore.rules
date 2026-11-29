@@ -622,7 +622,34 @@ service cloud.firestore {
     match /appSettings/{settingId} {
       allow get: if isValidId(settingId);
       allow list: if isAdmin();
-      allow create, update: if isValidId(settingId) && (isAdmin() || isSuperAdmin()) && isValidAppSettings(incoming());
+
+      allow create: if isValidId(settingId) &&
+        isValidAppSettings(incoming()) &&
+        (
+          isSuperAdmin() ||
+          (isAdmin() && !('paymentGateways' in incoming()))
+        );
+
+      allow update: if isValidId(settingId) &&
+        isValidAppSettings(incoming()) &&
+        (
+          isSuperAdmin() ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'companyName',
+              'supportEmail',
+              'multipleProfilesEnabled',
+              'allowCustomerQrView',
+              'baseCardPriceInr',
+              'taxRatePercent',
+              'shippingFeeInr',
+              'inactiveProfileMessage',
+              'updatedAt'
+            ])
+          )
+        );
+
       allow delete: if isValidId(settingId) && isSuperAdmin();
     }
 

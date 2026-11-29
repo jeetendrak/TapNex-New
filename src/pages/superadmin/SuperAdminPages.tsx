@@ -70,7 +70,7 @@ export const SuperAdminDashboardPage: React.FC = () => {
   }, []);
 
   const enabledGateways = PAYMENT_GATEWAY_ORDER.filter(
-    (id) => appSettings.paymentGateways?.[id]?.enabled ?? true
+    (id) => (id === 'razorpay' || id === 'cashfree') && (appSettings.paymentGateways?.[id]?.enabled ?? false)
   );
 
   return (
@@ -100,10 +100,10 @@ export const SuperAdminDashboardPage: React.FC = () => {
           <div className="bg-white border border-[#E9E4F5] rounded-xl p-5">
             <div className="text-xs text-slate-500">Active Payment Gateways</div>
             <div className="mt-1.5 font-display text-lg font-bold text-[#18142C]">
-              {enabledGateways.length} / {PAYMENT_GATEWAY_ORDER.length} Enabled
+              {enabledGateways.length} / 2 Supported Enabled
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              Razorpay ({health?.razorpayMode === 'live' ? 'Live' : 'Sandbox'}), Cashfree, Easebuzz, PayU, GPay &amp; UPI.
+              Supported: Razorpay and Cashfree. Other providers remain disabled pending integration.
             </p>
           </div>
           <div className="bg-white border border-[#E9E4F5] rounded-xl p-5 flex flex-col justify-between gap-2">

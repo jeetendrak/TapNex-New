@@ -44,7 +44,6 @@ import { PortalLayout } from '../../components/PortalLayout';
 import { CardCanvasPreview } from '../../components/CardCanvasPreview';
 import { TemplateVisualEditorModal } from '../../components/TemplateVisualEditorModal';
 import { FulfilmentTimeline } from '../../components/FulfilmentTimeline';
-import { PaymentGatewaySettingsPanel } from '../../components/PaymentGatewaySettingsPanel';
 import {
   EmailDeliveryManagementPanel,
   EmailTemplatesManagementPanel,
@@ -202,7 +201,7 @@ const AdminOrdersHubTabs = () => (
 const AdminOpsHubTabs = () => (
   <AdminHubTabBar
     tabs={[
-      { label: 'Gateways, Support & Email', to: '/admin/settings' },
+      { label: 'Support & Email', to: '/admin/settings' },
       { label: 'QR Management', to: '/admin/qr-management' },
       { label: 'Reports & Export', to: '/admin/reports' },
       { label: 'Audit Logs', to: '/admin/audit-logs' },
@@ -3271,13 +3270,11 @@ export const AdminReportsPage: React.FC = () => {
 
 export const AdminSettingsAndTicketsPage: React.FC = () => {
   const location = useLocation();
-  const resolveTabFromSearch = (search: string): 'gateways' | 'tickets' | 'email' => {
+  const resolveTabFromSearch = (search: string): 'tickets' | 'email' => {
     const param = new URLSearchParams(search).get('tab');
-    if (param === 'tickets') return 'tickets';
-    if (param === 'email') return 'email';
-    return 'gateways';
+    return param === 'email' ? 'email' : 'tickets';
   };
-  const [subTab, setSubTab] = useState<'gateways' | 'tickets' | 'email'>(() =>
+  const [subTab, setSubTab] = useState<'tickets' | 'email'>(() =>
     resolveTabFromSearch(location.search)
   );
   const [emailLogsCount, setEmailLogsCount] = useState<number | null>(null);
@@ -3285,26 +3282,14 @@ export const AdminSettingsAndTicketsPage: React.FC = () => {
 
   useEffect(() => {
     const param = new URLSearchParams(location.search).get('tab');
-    if (param === 'tickets' || param === 'gateways' || param === 'email') setSubTab(param);
+    if (param === 'tickets' || param === 'email') setSubTab(param);
   }, [location.search]);
 
   return (
-    <PortalLayout portal="admin" title="Payment Gateways, Support & Email">
+    <PortalLayout portal="admin" title="Support & Email Management">
       <AdminOpsHubTabs />
 
       <div className="mb-5 flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => setSubTab('gateways')}
-          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-            subTab === 'gateways'
-              ? 'bg-[#7C3AED] text-white border-[#7C3AED]'
-              : 'bg-white text-[#18142C] border-[#E9E4F5] hover:bg-[#FAF9FE]'
-          }`}
-        >
-          <CreditCard className="h-3.5 w-3.5" />
-          <span>Payment Gateways (6 Providers)</span>
-        </button>
         <button
           type="button"
           onClick={() => setSubTab('email')}
@@ -3330,9 +3315,7 @@ export const AdminSettingsAndTicketsPage: React.FC = () => {
         </button>
       </div>
 
-      {subTab === 'gateways' ? (
-        <PaymentGatewaySettingsPanel />
-      ) : subTab === 'email' ? (
+      {subTab === 'email' ? (
         <EmailDeliveryManagementPanel onLogsCountChange={setEmailLogsCount} />
       ) : (
         <div className="space-y-6">

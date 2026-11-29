@@ -88,10 +88,14 @@ import {
   sendAndLogTransactionalEmail,
 } from '../../lib/firestoreService';
 import {
+  createCashfreePaymentOrder,
   createPaymentOrder,
   generatePurchasedQr,
+  verifyCashfreePayment,
   verifyPayment,
 } from '../../lib/paymentApi';
+import { openCashfreeCheckout } from '../../lib/cashfreeCheckout';
+import { CashfreePaymentPendingError, verifyCashfreePaymentWithRetry } from '../../lib/cashfreePaymentStatus';
 import { getActiveStudioDraft, saveActiveStudioDraft } from '../../lib/studioDraft';
 import { formatFirestoreErrorMessage } from '../../lib/cardDesignSize';
 import { formatEmailDeliveryFailureReason } from '../../lib/dispatchEmailFeedback';
@@ -124,6 +128,7 @@ import type {
   CardTextElement,
   OrderRecord,
   PaymentGatewayConfig,
+  PaymentGatewayId,
   ProfileRecord,
   ProfileType,
   QrCodeRecord,
@@ -3901,6 +3906,7 @@ export const CustomerCheckoutPage: React.FC = () => {
     quantity: number;
   } | null>(null);
   const [processing, setProcessing] = useState(false);
+  const [selectedGatewayId, setSelectedGatewayId] = useState<PaymentGatewayId>('razorpay');
   const [previewSide, setPreviewSide] = useState<'front' | 'back'>('front');
   const [checkoutPreviewOpen, setCheckoutPreviewOpen] = useState(false);
 
@@ -3919,9 +3925,18 @@ export const CustomerCheckoutPage: React.FC = () => {
   const allGatewayConfigs: PaymentGatewayConfig[] = PAYMENT_GATEWAY_ORDER.map(
     (id) => appSettings.paymentGateways?.[id] || DEFAULT_PAYMENT_GATEWAYS[id]
   );
-  const razorpayConfig =
-    appSettings.paymentGateways?.razorpay || DEFAULT_PAYMENT_GATEWAYS.razorpay;
-  const activeGatewayConfig = razorpayConfig.enabled !== false ? razorpayConfig : null;
+  const activeGatewayConfig =
+    allGatewayConfigs.find(
+      (gateway) =>
+        gateway.id === selectedGatewayId &&
+        (gateway.id === 'razorpay' || gateway.id === 'cashfree') &&
+        gateway.enabled
+    ) ||
+    allGatewayConfigs.find(
+      (gateway) =>
+        (gateway.id === 'razorpay' || gateway.id === 'cashfree') && gateway.enabled
+    ) ||
+    null;
 
   useEffect(() => {
     if (!userRecord) return;
@@ -4030,65 +4045,76 @@ export const CustomerCheckoutPage: React.FC = () => {
         setPendingOrder({ orderId, orderNumber, quantity });
       }
 
-      const gwOrder = await createPaymentOrder(orderId);
+      let verification: Awaited<ReturnType<typeof verifyPayment>>;
+      let checkoutAmountPaise = 0;
 
-      await new Promise<void>((resolve, reject) => {
-        const existingScript = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
-        if (existingScript) {
-          resolve();
-          return;
+      if (activeGatewayConfig.id === 'cashfree') {
+        const cashfreeOrder = await createCashfreePaymentOrder(orderId);
+        checkoutAmountPaise = cashfreeOrder.amountPaise;
+
+        // A modal close/callback is not proof of payment. Always ask the backend
+        // to inspect Cashfree's payment API before fulfilling the TapNex order.
+        try {
+          await openCashfreeCheckout(cashfreeOrder.paymentSessionId, cashfreeOrder.mode);
+        } catch (checkoutError) {
+          console.warn('Cashfree checkout returned without a confirmed result; checking server payment status.', checkoutError);
         }
-        const script = document.createElement('script');
-        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-        script.async = true;
-        script.onload = () => resolve();
-        script.onerror = () => reject(new Error('Failed to load Razorpay Checkout SDK.'));
-        document.body.appendChild(script);
-      });
+        verification = await verifyCashfreePaymentWithRetry(() => verifyCashfreePayment(orderId));
+      } else {
+        const gwOrder = await createPaymentOrder(orderId);
+        checkoutAmountPaise = gwOrder.amountPaise;
 
-      const RazorpayCtor = (window as unknown as {
-        Razorpay?: new (opts: Record<string, unknown>) => { open: () => void; on: (ev: string, cb: (r: { error?: { description?: string } }) => void) => void };
-      }).Razorpay;
-
-      if (!RazorpayCtor) {
-        throw new Error('Razorpay Checkout SDK failed to initialize.');
-      }
-
-      const rzpResult = await new Promise<{
-        razorpay_order_id?: string;
-        razorpay_payment_id: string;
-        razorpay_signature: string;
-      }>((resolve, reject) => {
-        const rzp = new RazorpayCtor({
-          key: gwOrder.keyId,
-          amount: gwOrder.amountPaise,
-          currency: gwOrder.currency || 'INR',
-          name: 'TapNex',
-          description: `TapNex Smart Card Order ${orderNumber}`,
-          order_id: gwOrder.gatewayOrderId,
-          prefill: {
-            name: shipping.fullName,
-            email: shipping.email,
-            contact: cleanPhone,
-          },
-          theme: { color: '#7C3AED' },
-          handler: (response: {
-            razorpay_order_id?: string;
-            razorpay_payment_id: string;
-            razorpay_signature: string;
-          }) => resolve(response),
-          modal: { ondismiss: () => reject(new Error('Payment popup closed before completion.')) },
+        await new Promise<void>((resolve, reject) => {
+          const existingScript = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+          if (existingScript) {
+            resolve();
+            return;
+          }
+          const script = document.createElement('script');
+          script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+          script.async = true;
+          script.onload = () => resolve();
+          script.onerror = () => reject(new Error('Failed to load Razorpay Checkout SDK.'));
+          document.body.appendChild(script);
         });
-        rzp.on('payment.failed', (resp) => reject(new Error(resp?.error?.description || 'Razorpay payment failed.')));
-        rzp.open();
-      });
 
-      const verification = await verifyPayment({
-        orderId,
-        gatewayOrderId: rzpResult.razorpay_order_id || gwOrder.gatewayOrderId,
-        gatewayPaymentId: rzpResult.razorpay_payment_id,
-        signature: rzpResult.razorpay_signature,
-      });
+        const RazorpayCtor = (window as unknown as {
+          Razorpay?: new (opts: Record<string, unknown>) => { open: () => void; on: (ev: string, cb: (r: { error?: { description?: string } }) => void) => void };
+        }).Razorpay;
+        if (!RazorpayCtor) throw new Error('Razorpay Checkout SDK failed to initialize.');
+
+        const rzpResult = await new Promise<{
+          razorpay_order_id?: string;
+          razorpay_payment_id: string;
+          razorpay_signature: string;
+        }>((resolve, reject) => {
+          const rzp = new RazorpayCtor({
+            key: gwOrder.keyId,
+            amount: gwOrder.amountPaise,
+            currency: gwOrder.currency || 'INR',
+            name: 'TapNex',
+            description: `TapNex Smart Card Order ${orderNumber}`,
+            order_id: gwOrder.gatewayOrderId,
+            prefill: { name: shipping.fullName, email: shipping.email, contact: cleanPhone },
+            theme: { color: '#7C3AED' },
+            handler: (response: {
+              razorpay_order_id?: string;
+              razorpay_payment_id: string;
+              razorpay_signature: string;
+            }) => resolve(response),
+            modal: { ondismiss: () => reject(new Error('Payment popup closed before completion.')) },
+          });
+          rzp.on('payment.failed', (resp) => reject(new Error(resp?.error?.description || 'Razorpay payment failed.')));
+          rzp.open();
+        });
+
+        verification = await verifyPayment({
+          orderId,
+          gatewayOrderId: rzpResult.razorpay_order_id || gwOrder.gatewayOrderId,
+          gatewayPaymentId: rzpResult.razorpay_payment_id,
+          signature: rzpResult.razorpay_signature,
+        });
+      }
 
       if (!verification.verified) {
         throw new Error('Server payment verification failed.');
@@ -4109,7 +4135,7 @@ export const CustomerCheckoutPage: React.FC = () => {
         }
       }
 
-      const verifiedAmountInr = Math.round((verification.amountPaise || gwOrder.amountPaise) / 100);
+      const verifiedAmountInr = Math.round((verification.amountPaise || checkoutAmountPaise) / 100);
       try {
         const emailRes = await sendAndLogTransactionalEmail({
           orderId,
@@ -4137,12 +4163,16 @@ export const CustomerCheckoutPage: React.FC = () => {
 
       notify(
         'Your Smart Business Card Order Is Confirmed!',
-        `Order ${orderNumber} verified via Razorpay. Expected delivery: 10–15 days within India.`,
+        `Order ${orderNumber} verified via ${activeGatewayConfig.label}. Expected delivery: 10–15 days within India.`,
         'success'
       );
       navigate(`/dashboard/orders/${orderId}`);
     } catch (err) {
-      notify('Payment failed', err instanceof Error ? err.message : 'Unable to complete checkout.', 'error');
+      if (err instanceof CashfreePaymentPendingError) {
+        notify('Payment confirmation in progress', err.message, 'info');
+      } else {
+        notify('Payment failed', err instanceof Error ? err.message : 'Unable to complete checkout.', 'error');
+      }
     } finally {
       setProcessing(false);
     }
@@ -4284,47 +4314,42 @@ export const CustomerCheckoutPage: React.FC = () => {
 
             {!activeGatewayConfig ? (
               <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                Razorpay checkout is currently disabled by the administrator. Please contact support before placing an order.
+                No online payment gateway is currently enabled. Please contact support before placing an order.
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {allGatewayConfigs.map((gw) => {
-                  const isRazorpay = gw.id === 'razorpay';
+                  const isSupported = gw.id === 'razorpay' || gw.id === 'cashfree';
+                  const isAvailable = isSupported && gw.enabled;
+                  const isSelected = gw.id === activeGatewayConfig?.id;
                   return (
                     <button
                       key={gw.id}
                       type="button"
-                      disabled={!isRazorpay}
-                      aria-disabled={!isRazorpay}
+                      disabled={!isAvailable}
+                      aria-disabled={!isAvailable}
+                      onClick={() => isAvailable && setSelectedGatewayId(gw.id)}
                       className={`p-3 rounded-xl border text-left transition-colors flex items-start justify-between gap-2 ${
-                        isRazorpay
+                        isSelected
                           ? 'border-[#7C3AED] bg-[#F3EEFF]/80 ring-1 ring-[#7C3AED]'
-                          : 'border-[#E9E4F5] bg-[#FAF9FE] opacity-55 cursor-not-allowed'
+                          : isAvailable
+                            ? 'border-[#E9E4F5] bg-white hover:bg-[#FAF9FE]'
+                            : 'border-[#E9E4F5] bg-[#FAF9FE] opacity-55 cursor-not-allowed'
                       }`}
                     >
                       <div className="min-w-0">
                         <div className="font-display font-bold text-xs text-[#18142C] flex flex-wrap items-center gap-1.5">
                           <span>{gw.label}</span>
-                          <span
-                            className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded ${
-                              isRazorpay
-                                ? 'bg-[#F3EEFF] text-[#7C3AED]'
-                                : 'bg-slate-200 text-slate-600'
-                            }`}
-                          >
-                            {isRazorpay ? 'Active' : 'Temporarily Unavailable'}
+                          <span className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded ${isAvailable ? 'bg-[#F3EEFF] text-[#7C3AED]' : 'bg-slate-200 text-slate-600'}`}>
+                            {isSelected ? 'Selected' : isAvailable ? 'Available' : 'Temporarily Unavailable'}
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
-                          {isRazorpay ? gw.description : 'Temporarily disabled pending server verification'}
+                          {isAvailable ? gw.description : 'Not enabled or not yet integrated'}
                         </div>
                       </div>
-                      <span
-                        className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
-                          isRazorpay ? 'border-[#7C3AED] bg-[#7C3AED] text-white' : 'border-slate-300'
-                        }`}
-                      >
-                        {isRazorpay && <Check className="h-2.5 w-2.5" />}
+                      <span className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${isSelected ? 'border-[#7C3AED] bg-[#7C3AED] text-white' : 'border-slate-300'}`}>
+                        {isSelected && <Check className="h-2.5 w-2.5" />}
                       </span>
                     </button>
                   );
@@ -4340,7 +4365,7 @@ export const CustomerCheckoutPage: React.FC = () => {
               {processing
                 ? 'Verifying Payment & Preparing Order...'
                 : activeGatewayConfig
-                  ? `Pay ₹${total} via Razorpay`
+                  ? `Pay ₹${total} via ${activeGatewayConfig.label}`
                   : 'Payment Unavailable'}
             </button>
           </div>
@@ -4407,7 +4432,7 @@ export const CustomerCheckoutPage: React.FC = () => {
             </div>
             {pendingOrder && (
               <p className="text-[11px] text-slate-500">
-                Order {pendingOrder.orderNumber} initialized. Complete Razorpay payment to confirm.
+                Order {pendingOrder.orderNumber} initialized. Complete online payment to confirm.
               </p>
             )}
             <div className="space-y-2 text-sm border-t border-[#F0ECF9] pt-3">

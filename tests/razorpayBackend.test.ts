@@ -313,6 +313,9 @@ interface FunctionsExports {
   createPaymentOrder: WrappedCallable;
   verifyPayment: WrappedCallable;
   razorpayWebhook: WrappedRequest;
+  createCashfreePaymentOrder: WrappedCallable;
+  verifyCashfreePayment: WrappedCallable;
+  cashfreeWebhook: WrappedRequest;
 }
 
 const FUNCTIONS_SOURCE_PATH = path.resolve(__dirname, '../functions/src/index.ts');
@@ -1406,7 +1409,64 @@ describe('Phase 2A Razorpay Backend Security & Pricing', () => {
 
       expect(mockDbState.readDoc('orders', 'ord_verify_1')?.paymentStatus).toBe('Pending');
     });
+it('rejects captured payment when the existing payment record is bound to a different gateway order ID', async () => {
+  const payId = 'pay_RzpSessionGuard01';
+  const gatewayOrderId = 'order_RzpLive1001';
+  const previouslyBoundOrderId = 'order_RzpPreviouslyBound9';
+  const sig = signPayment(gatewayOrderId, payId);
 
+  // Simulate a payment record already bound to another gateway session.
+  mockDbState.seedDoc('payments', 'ord_verify_1', {
+    paymentId: 'ord_verify_1',
+    orderId: 'ord_verify_1',
+    uid: 'user_1',
+    gateway: 'razorpay_live',
+    gatewayOrderId: previouslyBoundOrderId,
+    gatewayPaymentId: 'pay_RzpExisting00',
+    status: 'Created',
+    signatureVerified: false,
+  });
+
+  // Razorpay reports a captured payment for the order ID submitted
+  // by the customer. The database session binding must still take priority.
+  globalThis.fetch = vi.fn(async () =>
+    new Response(
+      JSON.stringify({
+        id: payId,
+        order_id: gatewayOrderId,
+        amount: 68800,
+        currency: 'INR',
+        status: 'captured',
+      }),
+      { status: 200 }
+    )
+  ) as unknown as typeof fetch;
+
+  await expect(
+    mod.verifyPayment({
+      auth: { uid: 'user_1' },
+      data: {
+        orderId: 'ord_verify_1',
+        gatewayOrderId,
+        gatewayPaymentId: payId,
+        signature: sig,
+      },
+    })
+  ).rejects.toMatchObject({ code: 'already-exists' });
+
+  // The order must remain unpaid.
+  expect(
+    mockDbState.readDoc('orders', 'ord_verify_1')?.paymentStatus
+  ).toBe('Pending');
+
+  // The original payment session must remain unchanged.
+  expect(
+    mockDbState.readDoc('payments', 'ord_verify_1')?.gatewayOrderId
+  ).toBe(previouslyBoundOrderId);
+
+  // No successful Razorpay payment identity should be recorded.
+  expect(mockDbState.readDoc('razorpayPayments', payId)).toBeFalsy();
+});
     it('verifies captured payment atomically, supports idempotent retries, and blocks conflicting or reused payments', async () => {
       const payId = 'pay_RzpCaptured01';
       const sig = signPayment('order_RzpLive1001', payId);
@@ -3456,5 +3516,652 @@ describe('Phase 2A Razorpay Backend Security & Pricing', () => {
       expect(afterRes.getBody()).toBeUndefined();
       expect(afterRes.getBuffer().toString('utf8')).toBe('%PDF-1.4');
     });
+  });
+});
+
+
+describe('Cashfree Backend Security, Pricing & Webhooks', () => {
+  const mockDbState = createInMemoryFirestore();
+  let mod: FunctionsExports;
+  const originalFetch = globalThis.fetch;
+  const originalCashfreeEnv = {
+    sandboxId: process.env.CASHFREE_SANDBOX_CLIENT_ID,
+    sandboxSecret: process.env.CASHFREE_SANDBOX_CLIENT_SECRET,
+    liveId: process.env.CASHFREE_LIVE_CLIENT_ID,
+    liveSecret: process.env.CASHFREE_LIVE_CLIENT_SECRET,
+  };
+
+  const CF_SANDBOX_CLIENT_ID = 'cashfree_sandbox_client_test';
+  const CF_SANDBOX_CLIENT_SECRET = 'cashfree_sandbox_secret_test_123456';
+  const CF_LIVE_CLIENT_ID = 'cashfree_live_client_test';
+  const CF_LIVE_CLIENT_SECRET = 'cashfree_live_secret_test_abcdef';
+  const CF_AMOUNT_INR = 688;
+  const CF_AMOUNT_PAISE = 68800;
+
+  beforeEach(() => {
+    mockDbState.clearAll();
+    process.env.CASHFREE_SANDBOX_CLIENT_ID = CF_SANDBOX_CLIENT_ID;
+    process.env.CASHFREE_SANDBOX_CLIENT_SECRET = CF_SANDBOX_CLIENT_SECRET;
+    process.env.CASHFREE_LIVE_CLIENT_ID = CF_LIVE_CLIENT_ID;
+    process.env.CASHFREE_LIVE_CLIENT_SECRET = CF_LIVE_CLIENT_SECRET;
+    delete process.env.FIREBASE_PROJECT_ID;
+    delete process.env.GOOGLE_CLOUD_PROJECT;
+    delete process.env.GCLOUD_PROJECT;
+    delete process.env.FIRESTORE_DATABASE_ID;
+    mod = loadFunctionsWithMocks(mockDbState);
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+    const restore = (name: string, value: string | undefined) => {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    };
+    restore('CASHFREE_SANDBOX_CLIENT_ID', originalCashfreeEnv.sandboxId);
+    restore('CASHFREE_SANDBOX_CLIENT_SECRET', originalCashfreeEnv.sandboxSecret);
+    restore('CASHFREE_LIVE_CLIENT_ID', originalCashfreeEnv.liveId);
+    restore('CASHFREE_LIVE_CLIENT_SECRET', originalCashfreeEnv.liveSecret);
+  });
+
+  function seedCashfreeStudioOrder(
+    orderId: string,
+    mode: 'sandbox' | 'live' = 'sandbox',
+    enabled = true
+  ) {
+    seedBaselineCatalog(mockDbState);
+    mockDbState.seedDoc('appSettings', 'global', {
+      settingId: 'global',
+      taxRatePercent: 18,
+      shippingFeeInr: 99,
+      paymentGateways: {
+        razorpay: { id: 'razorpay', enabled: true, mode: 'live' },
+        cashfree: { id: 'cashfree', enabled, mode },
+      },
+    });
+    mockDbState.seedDoc('cardDesigns', `design_${orderId}`, {
+      designId: `design_${orderId}`,
+      uid: 'cashfree_user',
+      orderId,
+      locked: true,
+      templateId: 'minimal-white',
+      cardTechnology: 'qr_only',
+    });
+    mockDbState.seedDoc('orders', orderId, {
+      orderId,
+      orderNumber: `TNX-${orderId}`,
+      uid: 'cashfree_user',
+      profileId: 'profile_cashfree',
+      designId: `design_${orderId}`,
+      quantity: 1,
+      total: 1, // deliberately browser/order-supplied total; backend must recalculate
+      currency: 'INR',
+      paymentStatus: 'Pending',
+      orderStatus: 'Awaiting Payment',
+      shippingAddress: {
+        fullName: 'Cashfree Test Buyer',
+        mobile: '+91 98765 43210',
+        email: 'buyer@tapnex.test',
+      },
+    });
+  }
+
+  function seedExistingCashfreeSession(
+    orderId: string,
+    mode: 'sandbox' | 'live' = 'sandbox'
+  ) {
+    seedCashfreeStudioOrder(orderId, mode, true);
+    const gateway = `cashfree_${mode}`;
+    mockDbState.seedDoc('payments', orderId, {
+      paymentId: orderId,
+      orderId,
+      uid: 'cashfree_user',
+      gateway,
+      gatewayOrderId: orderId,
+      cashfreeOrderId: orderId,
+      paymentSessionId: `session_${orderId}`,
+      amount: CF_AMOUNT_INR,
+      amountPaise: CF_AMOUNT_PAISE,
+      currency: 'INR',
+      status: 'Created',
+      signatureVerified: false,
+    });
+  }
+
+  function cashfreeApiFetchMock(
+    orderId: string,
+    paymentId: string,
+    options?: {
+      orderAmount?: number;
+      paymentAmount?: number;
+      paymentStatus?: string;
+      paymentCurrency?: string;
+      additionalPayments?: Array<Record<string, unknown>>;
+      orderHttpStatus?: number;
+      paymentsHttpStatus?: number;
+    }
+  ) {
+    return vi.fn(async (url: string, init?: RequestInit) => {
+      expect(init?.method).toBe('GET');
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['x-client-id']).toBe(CF_SANDBOX_CLIENT_ID);
+      expect(headers['x-client-secret']).toBe(CF_SANDBOX_CLIENT_SECRET);
+      expect(headers['x-api-version']).toBe('2026-01-01');
+      if (url.endsWith(`/orders/${orderId}`)) {
+        return new Response(
+          JSON.stringify({
+            order_id: orderId,
+            order_amount: options?.orderAmount ?? CF_AMOUNT_INR,
+            order_currency: 'INR',
+            order_status: 'PAID',
+          }),
+          { status: options?.orderHttpStatus ?? 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith(`/orders/${orderId}/payments`)) {
+        return new Response(
+          JSON.stringify([
+            {
+              cf_payment_id: paymentId,
+              order_id: orderId,
+              payment_amount: options?.paymentAmount ?? CF_AMOUNT_INR,
+              payment_currency: options?.paymentCurrency ?? 'INR',
+              order_amount: options?.orderAmount ?? CF_AMOUNT_INR,
+              order_currency: 'INR',
+              payment_status: options?.paymentStatus ?? 'SUCCESS',
+              is_captured: true,
+            },
+            ...(options?.additionalPayments || []),
+          ]),
+          { status: options?.paymentsHttpStatus ?? 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected Cashfree test URL: ${url}`);
+    }) as unknown as typeof fetch;
+  }
+
+  function signedCashfreeWebhook(
+    payload: Record<string, unknown>,
+    timestamp = '1795982400',
+    secret = CF_SANDBOX_CLIENT_SECRET
+  ) {
+    const rawBody = Buffer.from(JSON.stringify(payload), 'utf8');
+    const signature = crypto
+      .createHmac('sha256', secret)
+      .update(`${timestamp}${rawBody.toString('utf8')}`)
+      .digest('base64');
+    return { rawBody, timestamp, signature };
+  }
+
+  it('binds all four mode-specific Secret Manager credentials to Cashfree endpoints only', () => {
+    const expected = [
+      'CASHFREE_SANDBOX_CLIENT_ID',
+      'CASHFREE_SANDBOX_CLIENT_SECRET',
+      'CASHFREE_LIVE_CLIENT_ID',
+      'CASHFREE_LIVE_CLIENT_SECRET',
+    ];
+    expect(mod.createCashfreePaymentOrder.__cfOptions?.secrets?.map((secret) => secret.name)).toEqual(expected);
+    expect(mod.verifyCashfreePayment.__cfOptions?.secrets?.map((secret) => secret.name)).toEqual(expected);
+    expect(mod.cashfreeWebhook.__cfOptions?.secrets?.map((secret) => secret.name)).toEqual(expected);
+    expect(mod.createPaymentOrder.__cfOptions?.secrets?.map((secret) => secret.name)).toEqual([
+      'RAZORPAY_KEY_ID',
+      'RAZORPAY_KEY_SECRET',
+    ]);
+  });
+
+  it('fails closed when Cashfree is not explicitly enabled in authoritative settings', async () => {
+    seedCashfreeStudioOrder('cf_disabled_order', 'sandbox', false);
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(
+      mod.createCashfreePaymentOrder({
+        auth: { uid: 'cashfree_user' },
+        data: { orderId: 'cf_disabled_order', amountInr: 1 },
+      })
+    ).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockDbState.readDoc('payments', 'cf_disabled_order')).toBeUndefined();
+  });
+
+  it('creates a sandbox order with authoritative price, server-derived customer details, and sandbox-only credentials', async () => {
+    const orderId = 'cf_sandbox_order_01';
+    seedCashfreeStudioOrder(orderId, 'sandbox', true);
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe('https://sandbox.cashfree.com/pg/orders');
+      expect(init?.method).toBe('POST');
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['x-client-id']).toBe(CF_SANDBOX_CLIENT_ID);
+      expect(headers['x-client-secret']).toBe(CF_SANDBOX_CLIENT_SECRET);
+      expect(headers['x-api-version']).toBe('2026-01-01');
+      expect(headers['x-idempotency-key']).toMatch(/^[0-9a-f-]{36}$/i);
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      expect(body.order_id).toBe(orderId);
+      expect(body.order_amount).toBe(CF_AMOUNT_INR);
+      expect(body.order_currency).toBe('INR');
+      expect(body.customer_details).toMatchObject({
+        customer_id: 'cashfree_user',
+        customer_name: 'Cashfree Test Buyer',
+        customer_email: 'buyer@tapnex.test',
+        customer_phone: '9876543210',
+      });
+      expect(JSON.stringify(body)).not.toContain(CF_SANDBOX_CLIENT_SECRET);
+      return new Response(
+        JSON.stringify({
+          order_id: orderId,
+          order_amount: CF_AMOUNT_INR,
+          order_currency: 'INR',
+          order_status: 'ACTIVE',
+          payment_session_id: `cf_session_${orderId}`,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await mod.createCashfreePaymentOrder({
+      auth: { uid: 'cashfree_user' },
+      data: { orderId, amountInr: 1 },
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      gatewayOrderId: orderId,
+      paymentSessionId: `cf_session_${orderId}`,
+      amountPaise: CF_AMOUNT_PAISE,
+      currency: 'INR',
+      mode: 'sandbox',
+      subtotal: 499,
+      tax: 90,
+      shipping: 99,
+      total: CF_AMOUNT_INR,
+      reused: false,
+    });
+    expect(mockDbState.readDoc('payments', orderId)).toMatchObject({
+      gateway: 'cashfree_sandbox',
+      gatewayOrderId: orderId,
+      paymentSessionId: `cf_session_${orderId}`,
+      amountPaise: CF_AMOUNT_PAISE,
+      status: 'Created',
+      cashfreeCreationLock: null,
+    });
+    expect(mockDbState.readDoc('orders', orderId)?.total).toBe(1);
+  });
+
+  it('uses live endpoint and live credentials only when SuperAdmin settings select live mode', async () => {
+    const orderId = 'cf_live_order_01';
+    seedCashfreeStudioOrder(orderId, 'live', true);
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe('https://api.cashfree.com/pg/orders');
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['x-client-id']).toBe(CF_LIVE_CLIENT_ID);
+      expect(headers['x-client-secret']).toBe(CF_LIVE_CLIENT_SECRET);
+      expect(headers['x-client-id']).not.toBe(CF_SANDBOX_CLIENT_ID);
+      return new Response(
+        JSON.stringify({
+          order_id: orderId,
+          order_amount: CF_AMOUNT_INR,
+          order_currency: 'INR',
+          order_status: 'ACTIVE',
+          payment_session_id: `cf_live_session_${orderId}`,
+        }),
+        { status: 200 }
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await mod.createCashfreePaymentOrder({
+      auth: { uid: 'cashfree_user' },
+      data: { orderId },
+    });
+
+    expect(result.mode).toBe('live');
+    expect(mockDbState.readDoc('payments', orderId)?.gateway).toBe('cashfree_live');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed if the selected mode credential pair is incomplete', async () => {
+    seedCashfreeStudioOrder('cf_missing_secret', 'sandbox', true);
+    delete process.env.CASHFREE_SANDBOX_CLIENT_SECRET;
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(
+      mod.createCashfreePaymentOrder({
+        auth: { uid: 'cashfree_user' },
+        data: { orderId: 'cf_missing_secret' },
+      })
+    ).rejects.toMatchObject({ code: 'failed-precondition' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockDbState.readDoc('payments', 'cf_missing_secret')).toBeUndefined();
+  });
+
+  it('verifies a server-reported SUCCESS payment and atomically confirms the order and Cashfree payment identity', async () => {
+    const orderId = 'cf_verify_success_01';
+    const paymentId = 'cfpay_900001';
+    seedExistingCashfreeSession(orderId, 'sandbox');
+    globalThis.fetch = cashfreeApiFetchMock(orderId, paymentId);
+
+    const result = await mod.verifyCashfreePayment({
+      auth: { uid: 'cashfree_user' },
+      data: { orderId, paymentId: 'browser_supplied_untrusted_id' },
+    });
+
+    expect(result).toMatchObject({
+      verified: true,
+      alreadyVerified: false,
+      orderId,
+      gatewayOrderId: orderId,
+      gatewayPaymentId: paymentId,
+      amountPaise: CF_AMOUNT_PAISE,
+    });
+    expect(mockDbState.readDoc('orders', orderId)).toMatchObject({
+      paymentStatus: 'Verified',
+      orderStatus: 'Payment Successful',
+      paymentGateway: 'cashfree_sandbox',
+      gatewayPaymentId: paymentId,
+    });
+    expect(mockDbState.readDoc('payments', orderId)).toMatchObject({
+      status: 'Verified',
+      gateway: 'cashfree_sandbox',
+      gatewayPaymentId: paymentId,
+      verifiedVia: 'cashfreeVerifyPayment',
+    });
+    expect(mockDbState.readDoc('cashfreePayments', paymentId)).toMatchObject({
+      orderId,
+      gateway: 'cashfree_sandbox',
+      gatewayOrderId: orderId,
+    });
+  });
+
+  it('rejects pending, mismatched-amount, and mismatched-currency provider payment responses', async () => {
+    const pendingOrderId = 'cf_verify_pending_01';
+    seedExistingCashfreeSession(pendingOrderId, 'sandbox');
+    globalThis.fetch = cashfreeApiFetchMock(pendingOrderId, 'cfpay_pending', { paymentStatus: 'PENDING' });
+    await expect(
+      mod.verifyCashfreePayment({ auth: { uid: 'cashfree_user' }, data: { orderId: pendingOrderId } })
+    ).rejects.toMatchObject({ code: 'unavailable' });
+    expect(mockDbState.readDoc('orders', pendingOrderId)?.paymentStatus).toBe('Pending');
+
+    const amountOrderId = 'cf_verify_amount_01';
+    seedExistingCashfreeSession(amountOrderId, 'sandbox');
+    globalThis.fetch = cashfreeApiFetchMock(amountOrderId, 'cfpay_wrong_amount', { paymentAmount: 1 });
+    await expect(
+      mod.verifyCashfreePayment({ auth: { uid: 'cashfree_user' }, data: { orderId: amountOrderId } })
+    ).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mockDbState.readDoc('orders', amountOrderId)?.paymentStatus).toBe('Pending');
+
+    const currencyOrderId = 'cf_verify_currency_01';
+    seedExistingCashfreeSession(currencyOrderId, 'sandbox');
+    globalThis.fetch = cashfreeApiFetchMock(currencyOrderId, 'cfpay_wrong_currency', { paymentCurrency: 'USD' });
+    await expect(
+      mod.verifyCashfreePayment({ auth: { uid: 'cashfree_user' }, data: { orderId: currencyOrderId } })
+    ).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(mockDbState.readDoc('orders', currencyOrderId)?.paymentStatus).toBe('Pending');
+  });
+
+  it('rejects ambiguous multiple successful payments and does not fulfill the order', async () => {
+    const orderId = 'cf_multiple_success_01';
+    seedExistingCashfreeSession(orderId, 'sandbox');
+    globalThis.fetch = cashfreeApiFetchMock(orderId, 'cfpay_success_1', {
+      additionalPayments: [
+        {
+          cf_payment_id: 'cfpay_success_2',
+          order_id: orderId,
+          payment_amount: CF_AMOUNT_INR,
+          payment_currency: 'INR',
+          order_amount: CF_AMOUNT_INR,
+          order_currency: 'INR',
+          payment_status: 'SUCCESS',
+          is_captured: true,
+        },
+      ],
+    });
+
+    await expect(
+      mod.verifyCashfreePayment({ auth: { uid: 'cashfree_user' }, data: { orderId } })
+    ).rejects.toMatchObject({ code: 'already-exists' });
+    expect(mockDbState.readDoc('orders', orderId)?.paymentStatus).toBe('Pending');
+  });
+
+  it('prevents a Cashfree payment ID already bound to another order from being reused', async () => {
+    const orderId = 'cf_reuse_guard_02';
+    const paymentId = 'cfpay_already_used';
+    seedExistingCashfreeSession(orderId, 'sandbox');
+    mockDbState.seedDoc('cashfreePayments', paymentId, {
+      gateway: 'cashfree_sandbox',
+      gatewayPaymentId: paymentId,
+      gatewayOrderId: 'cf_previous_order_01',
+      orderId: 'cf_previous_order_01',
+      uid: 'different_user',
+      amountPaise: CF_AMOUNT_PAISE,
+      currency: 'INR',
+    });
+    globalThis.fetch = cashfreeApiFetchMock(orderId, paymentId);
+
+    await expect(
+      mod.verifyCashfreePayment({ auth: { uid: 'cashfree_user' }, data: { orderId } })
+    ).rejects.toMatchObject({ code: 'already-exists' });
+    expect(mockDbState.readDoc('orders', orderId)?.paymentStatus).toBe('Pending');
+    expect(mockDbState.readDoc('cashfreePayments', paymentId)?.orderId).toBe('cf_previous_order_01');
+  });
+
+  it('rejects a Cashfree webhook with an invalid signature before contacting the provider API', async () => {
+    const orderId = 'cf_webhook_bad_sig_01';
+    seedExistingCashfreeSession(orderId, 'sandbox');
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const rawBody = Buffer.from(JSON.stringify({ type: 'PAYMENT_SUCCESS_WEBHOOK', data: {} }), 'utf8');
+    const res = createMockRes();
+
+    await mod.cashfreeWebhook(
+      {
+        method: 'POST',
+        headers: {
+          'x-webhook-signature': 'invalid-base64-signature',
+          'x-webhook-timestamp': '1795982400',
+        },
+        rawBody,
+      },
+      res
+    );
+
+    expect(res.getStatus()).toBe(401);
+    expect(res.getBody()).toMatchObject({ error: 'Invalid Cashfree webhook signature.' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockDbState.readDoc('orders', orderId)?.paymentStatus).toBe('Pending');
+  });
+
+  it('verifies a correctly signed Cashfree success webhook using rawBody and the matching sandbox secret', async () => {
+    const orderId = 'cf_webhook_success_01';
+    const paymentId = 'cfpay_webhook_9001';
+    seedExistingCashfreeSession(orderId, 'sandbox');
+    globalThis.fetch = cashfreeApiFetchMock(orderId, paymentId);
+    const signed = signedCashfreeWebhook({
+      type: 'PAYMENT_SUCCESS_WEBHOOK',
+      data: {
+        order: { order_id: orderId },
+        payment: { cf_payment_id: paymentId, payment_status: 'SUCCESS' },
+      },
+    });
+    const res = createMockRes();
+
+    await mod.cashfreeWebhook(
+      {
+        method: 'POST',
+        headers: {
+          'x-webhook-signature': signed.signature,
+          'x-webhook-timestamp': signed.timestamp,
+        },
+        rawBody: signed.rawBody,
+      },
+      res
+    );
+
+    expect(res.getStatus()).toBe(200);
+    expect(res.getBody()).toMatchObject({ received: true, verified: true, alreadyVerified: false });
+    expect(mockDbState.readDoc('orders', orderId)?.paymentStatus).toBe('Verified');
+    expect(mockDbState.readDoc('payments', orderId)?.verifiedVia).toBe('cashfreeWebhook');
+    expect(mockDbState.readDoc('cashfreePayments', paymentId)?.webhookEventId).toBe(`cashfree_${paymentId}`);
+  });
+
+  it('rejects multiple successful attempts even when the webhook supplies one payment ID', async () => {
+    const orderId = 'cf_webhook_multiple_success_01';
+    seedExistingCashfreeSession(orderId, 'sandbox');
+    globalThis.fetch = cashfreeApiFetchMock(orderId, 'cfpay_webhook_success_1', {
+      additionalPayments: [
+        {
+          cf_payment_id: 'cfpay_webhook_success_2',
+          order_id: orderId,
+          payment_amount: CF_AMOUNT_INR,
+          payment_currency: 'INR',
+          order_amount: CF_AMOUNT_INR,
+          order_currency: 'INR',
+          payment_status: 'SUCCESS',
+          is_captured: true,
+        },
+      ],
+    });
+    const signed = signedCashfreeWebhook({
+      type: 'PAYMENT_SUCCESS_WEBHOOK',
+      data: {
+        order: { order_id: orderId },
+        payment: { cf_payment_id: 'cfpay_webhook_success_1', payment_status: 'SUCCESS' },
+      },
+    });
+    const res = createMockRes();
+
+    await mod.cashfreeWebhook({
+      method: 'POST',
+      headers: {
+        'x-webhook-signature': signed.signature,
+        'x-webhook-timestamp': signed.timestamp,
+      },
+      rawBody: signed.rawBody,
+    }, res);
+
+    expect(res.getStatus()).toBe(200);
+    expect(res.getBody()).toMatchObject({ received: true, verified: false, manualReviewRequired: true });
+    expect(mockDbState.readDoc('orders', orderId)?.paymentStatus).toBe('Pending');
+    expect(mockDbState.readDoc('cashfreePayments', 'cfpay_webhook_success_1')).toBeFalsy();
+  });
+
+  it('returns retryable 5xx while Cashfree still reports a pending webhook payment', async () => {
+    const orderId = 'cf_webhook_pending_retry_01';
+    seedExistingCashfreeSession(orderId, 'sandbox');
+    globalThis.fetch = cashfreeApiFetchMock(orderId, 'cfpay_webhook_pending_retry', { paymentStatus: 'PENDING' });
+    const signed = signedCashfreeWebhook({
+      type: 'PAYMENT_SUCCESS_WEBHOOK',
+      data: {
+        order: { order_id: orderId },
+        payment: { cf_payment_id: 'cfpay_webhook_pending_retry', payment_status: 'SUCCESS' },
+      },
+    });
+    const res = createMockRes();
+
+    await mod.cashfreeWebhook({
+      method: 'POST',
+      headers: {
+        'x-webhook-signature': signed.signature,
+        'x-webhook-timestamp': signed.timestamp,
+      },
+      rawBody: signed.rawBody,
+    }, res);
+
+    expect(res.getStatus()).toBe(500);
+    expect(res.getBody()).toMatchObject({ error: 'Cashfree webhook could not be processed safely.' });
+    expect(mockDbState.readDoc('orders', orderId)?.paymentStatus).toBe('Pending');
+  });
+
+  it('returns retryable 5xx when Cashfree API temporarily responds with HTTP 503', async () => {
+    const orderId = 'cf_webhook_provider_503_01';
+    seedExistingCashfreeSession(orderId, 'sandbox');
+    const baseFetch = cashfreeApiFetchMock(orderId, 'cfpay_provider_503', { paymentsHttpStatus: 503 });
+    globalThis.fetch = baseFetch;
+    const signed = signedCashfreeWebhook({
+      type: 'PAYMENT_SUCCESS_WEBHOOK',
+      data: {
+        order: { order_id: orderId },
+        payment: { cf_payment_id: 'cfpay_provider_503', payment_status: 'SUCCESS' },
+      },
+    });
+    const res = createMockRes();
+
+    await mod.cashfreeWebhook({
+      method: 'POST',
+      headers: {
+        'x-webhook-signature': signed.signature,
+        'x-webhook-timestamp': signed.timestamp,
+      },
+      rawBody: signed.rawBody,
+    }, res);
+
+    expect(res.getStatus()).toBe(500);
+    expect(mockDbState.readDoc('orders', orderId)?.paymentStatus).toBe('Pending');
+  });
+
+  it('returns retryable 5xx when Cashfree webhook verification credentials are incomplete', async () => {
+    const orderId = 'cf_webhook_missing_client_id_01';
+    seedExistingCashfreeSession(orderId, 'sandbox');
+    delete process.env.CASHFREE_SANDBOX_CLIENT_ID;
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const signed = signedCashfreeWebhook({
+      type: 'PAYMENT_SUCCESS_WEBHOOK',
+      data: {
+        order: { order_id: orderId },
+        payment: { cf_payment_id: 'cfpay_missing_client_id', payment_status: 'SUCCESS' },
+      },
+    });
+    const res = createMockRes();
+
+    await mod.cashfreeWebhook({
+      method: 'POST',
+      headers: {
+        'x-webhook-signature': signed.signature,
+        'x-webhook-timestamp': signed.timestamp,
+      },
+      rawBody: signed.rawBody,
+    }, res);
+
+    expect(res.getStatus()).toBe(500);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockDbState.readDoc('orders', orderId)?.paymentStatus).toBe('Pending');
+  });
+
+  it('does not let a live-signed webhook complete a sandbox payment session', async () => {
+    const orderId = 'cf_webhook_mode_mismatch_01';
+    seedExistingCashfreeSession(orderId, 'sandbox');
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const signed = signedCashfreeWebhook(
+      {
+        type: 'PAYMENT_SUCCESS_WEBHOOK',
+        data: {
+          order: { order_id: orderId },
+          payment: { cf_payment_id: 'cfpay_mode_mismatch', payment_status: 'SUCCESS' },
+        },
+      },
+      '1795982400',
+      CF_LIVE_CLIENT_SECRET
+    );
+    const res = createMockRes();
+
+    await mod.cashfreeWebhook(
+      {
+        method: 'POST',
+        headers: {
+          'x-webhook-signature': signed.signature,
+          'x-webhook-timestamp': signed.timestamp,
+        },
+        rawBody: signed.rawBody,
+      },
+      res
+    );
+
+    expect(res.getStatus()).toBe(200);
+    expect(res.getBody()).toMatchObject({ received: true, verified: false, manualReviewRequired: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockDbState.readDoc('orders', orderId)?.paymentStatus).toBe('Pending');
   });
 });
