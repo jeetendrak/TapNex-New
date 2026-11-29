@@ -1,5 +1,7 @@
 import type { UserRole } from '../types';
 
+// Keep customer and printer workspaces separate. Printer accounts use the
+// dedicated Printer Portal and must not enter Customer Portal routes.
 export const CUSTOMER_PORTAL_ALLOWED_ROLES: UserRole[] = ['USER', 'ADMIN', 'SUPERADMIN'];
 export const PRINTER_PORTAL_ALLOWED_ROLES: UserRole[] = ['PRINTER', 'ADMIN', 'SUPERADMIN'];
 export const ADMIN_PORTAL_ALLOWED_ROLES: UserRole[] = ['ADMIN', 'SUPERADMIN'];

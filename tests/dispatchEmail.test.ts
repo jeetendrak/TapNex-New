@@ -713,6 +713,64 @@ describe('TapNex Dispatch Email Cloud Function & Resend Integration', () => {
     }
   });
 
+  it('uses the customized Firestore email template and safely replaces placeholders', async () => {
+    process.env.RESEND_API_KEY = 're_test_live_secret_12345';
+
+    mockDb.seedDoc('orders', 'ord_101', makeSampleOrder({
+      shippingAddress: {
+        fullName: 'Arjun <script>alert(1)</script>',
+        mobile: '9876543210',
+        email: 'arjun@example.com',
+        addressLine1: '100 MG Road',
+        city: 'Bengaluru',
+        state: 'Karnataka',
+        pinCode: '560001',
+        country: 'India',
+      },
+    }) as unknown as DocData);
+
+    mockDb.seedDoc('emailTemplates', 'order_confirmation', {
+      templateId: 'order_confirmation',
+      name: 'Custom Order Confirmation',
+      subject: 'CUSTOM TEMPLATE: {{ORDER_NUMBER}}',
+      htmlBody: '<div><h1>Hello {{CUSTOMER_NAME}}</h1><p>Order: {{ORDER_NUMBER}}</p><p>Reference: {{ORDER_ID}}</p><p>Amount: {{AMOUNT}}</p></div>',
+    });
+
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ id: 're_custom_template_1' }), { status: 200 })
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const res = await fns.sendTransactionalEmail({
+      auth: { uid: 'admin_1', token: { email_verified: true } },
+      data: {
+        orderId: 'ord_101',
+        templateId: 'order_confirmation',
+        subject: 'CLIENT-SUPPLIED SUBJECT',
+        html: '<script>CLIENT-SUPPLIED HTML</script>',
+      },
+    });
+
+    expect(res.delivered).toBe(true);
+
+    const body = JSON.parse(
+      String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body)
+    ) as {
+      subject: string;
+      html: string;
+    };
+
+    expect(body.subject).toBe('CUSTOM TEMPLATE: TNX-2026-101');
+    expect(body.html).toContain('TNX-2026-101');
+    expect(body.html).toContain('ord_101');
+    expect(body.html).toContain('Amount: 1179');
+    expect(body.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+
+    expect(body.subject).not.toContain('CLIENT-SUPPLIED');
+    expect(body.html).not.toContain('CLIENT-SUPPLIED');
+    expect(body.html).not.toContain('<script>');
+  });
+
   it('12. uses emailTemplates/sender_config Firestore override when RESEND_FROM_EMAIL env var is unset', async () => {
     process.env.RESEND_API_KEY = 're_test_live_secret_12345';
     delete process.env.RESEND_FROM_EMAIL;

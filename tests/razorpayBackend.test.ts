@@ -2362,7 +2362,7 @@ describe('Phase 2A Razorpay Backend Security & Pricing', () => {
       expect(mockDbState.readDoc('orders', 'ord_paid_print_1')?.paymentStatus).toBe('Verified');
     });
 
-    it('assertRole blocks inactive admin, invalid admin role, unverified admin, and Pending Verification while preserving missing-admin legacy fallback', async () => {
+    it('assertRole blocks inactive admin, invalid admin role, unverified admin, Pending Verification, and missing-admin legacy fallback', async () => {
       mockDbState.seedDoc('profiles', 'prof_role_test', {
         profileId: 'prof_role_test',
         uid: 'user_1',
@@ -2436,18 +2436,27 @@ describe('Phase 2A Razorpay Backend Security & Pricing', () => {
         })
       ).rejects.toMatchObject({ code: 'permission-denied' });
 
-      // 5. Missing admins/{uid} genuinely preserves legacy users.role fallback (when Active and email_verified)
+      // 5. Missing admins/{uid} must NOT grant administrator access through legacy users.role
       mockDbState.seedDoc('users', 'legacy_admin', {
         uid: 'legacy_admin',
         email: 'legacy@tapnex.in',
         role: 'ADMIN',
         status: 'Active',
       });
-      const legacyRes = await mod.adminReconcileProfilePayment({
-        auth: { uid: 'legacy_admin', token: { email: 'legacy@tapnex.in', email_verified: true } },
-        data: { profileId: 'prof_role_test', completed: true, reason: 'Legacy admin fallback verified' },
-      });
-      expect(legacyRes.paymentConfirmed).toBe(true);
+
+      await expect(
+        mod.adminReconcileProfilePayment({
+          auth: {
+            uid: 'legacy_admin',
+            token: { email: 'legacy@tapnex.in', email_verified: true },
+          },
+          data: {
+            profileId: 'prof_role_test',
+            completed: true,
+            reason: 'Legacy admin fallback rejection test',
+          },
+        })
+      ).rejects.toMatchObject({ code: 'permission-denied' });
     });
 
     it('generateAdminQr validates URLs, assignPrinter syncs QR + validates active printers, and updateOrderStatus blocks payment statuses', async () => {
@@ -2516,6 +2525,30 @@ describe('Phase 2A Razorpay Backend Security & Pricing', () => {
         data: { orderId: 'ord_assign_1', orderStatus: 'Printing in Progress' },
       });
       expect(mockDbState.readDoc('orders', 'ord_assign_1')?.orderStatus).toBe('Printing in Progress');
+
+      // Printers cannot skip forward from Printing in Progress directly to Delivered.
+      await expect(
+        mod.updateOrderStatus({
+          auth: { uid: 'printer_1', token: { email: 'printer@tapnex.in' } },
+          data: { orderId: 'ord_assign_1', orderStatus: 'Delivered' },
+        })
+      ).rejects.toMatchObject({ code: 'failed-precondition' });
+
+      // Printers cannot move backwards to an earlier fulfilment stage.
+      await expect(
+        mod.updateOrderStatus({
+          auth: { uid: 'printer_1', token: { email: 'printer@tapnex.in' } },
+          data: { orderId: 'ord_assign_1', orderStatus: 'Assigned to Printer' },
+        })
+      ).rejects.toMatchObject({ code: 'failed-precondition' });
+      expect(mockDbState.readDoc('orders', 'ord_assign_1')?.orderStatus).toBe('Printing in Progress');
+
+      // An authenticated administrator may override a normal fulfilment transition.
+      await mod.updateOrderStatus({
+        auth: { uid: 'admin_1', token: { email: 'admin@tapnex.in', email_verified: true } },
+        data: { orderId: 'ord_assign_1', orderStatus: 'Delivered' },
+      });
+      expect(mockDbState.readDoc('orders', 'ord_assign_1')?.orderStatus).toBe('Delivered');
     });
   });
 

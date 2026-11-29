@@ -122,8 +122,18 @@ async function assertRole(authInfo: CallableAuthContext, allowed: Role[]): Promi
     }
     resolvedRole = adminRole;
   } else {
-    // Legacy users.role fallback applies only when admins/{uid} does not exist
+    // ADMIN and SUPERADMIN privileges must come from an active admins/{uid} record.
+    // Never grant administrator access from the legacy users/{uid}.role field.
     const userRole = (userData?.role || 'USER') as Role;
+    if (userRole === 'ADMIN' || userRole === 'SUPERADMIN') {
+      throw new HttpsError(
+        'permission-denied',
+        'Administrator access requires an active admins account record.'
+      );
+    }
+    if (userRole !== 'USER' && userRole !== 'PRINTER') {
+      throw new HttpsError('permission-denied', 'User account has an invalid role.');
+    }
     if (!allowed.includes(userRole)) {
       throw new HttpsError('permission-denied', `Requires one of roles: ${allowed.join(', ')}`);
     }
@@ -2528,19 +2538,51 @@ export const updateOrderStatus = onCall(async (req) => {
   }
 
   const orderRef = db.collection('orders').doc(orderId);
-  const orderSnap = await orderRef.get();
-  if (!orderSnap.exists) {
-    throw new HttpsError('not-found', `Order ${orderId} not found.`);
-  }
   const linkedPrinterId = actorRole === 'PRINTER' ? await getActiveLinkedPrinterId(req.auth.uid) : '';
-  if (actorRole === 'PRINTER' && orderSnap.data()?.printerId !== linkedPrinterId) {
-    throw new HttpsError('permission-denied', 'Printer can only update orders assigned to its linked Print Auth ID.');
-  }
 
-  await orderRef.update({
-    orderStatus,
-    updatedAt: FieldValue.serverTimestamp(),
+  // Printers must follow the fulfilment workflow. Admins and superadmins may
+  // override transitions when necessary; payment statuses remain protected above.
+  const PRINTER_ORDER_STATUS_TRANSITIONS: Record<string, Set<string>> = {
+    Processing: new Set(['Assigned to Printer']),
+    'Assigned to Printer': new Set(['Printing in Progress']),
+    'Printing in Progress': new Set(['Quality Check']),
+    'Quality Check': new Set(['Printing in Progress', 'Ready for Dispatch']),
+    'Ready for Dispatch': new Set(['Dispatched']),
+    Dispatched: new Set(['In Transit']),
+    'In Transit': new Set(['Delivered']),
+  };
+
+  await db.runTransaction(async (tx) => {
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists) {
+      throw new HttpsError('not-found', `Order ${orderId} not found.`);
+    }
+
+    const orderData = (orderSnap.data() || {}) as Record<string, unknown>;
+    const currentOrderStatus =
+      typeof orderData.orderStatus === 'string' ? orderData.orderStatus.trim() : '';
+
+    if (actorRole === 'PRINTER') {
+      if (orderData.printerId !== linkedPrinterId) {
+        throw new HttpsError(
+          'permission-denied',
+          'Printer can only update orders assigned to its linked Print Auth ID.'
+        );
+      }
+      if (currentOrderStatus !== orderStatus && !PRINTER_ORDER_STATUS_TRANSITIONS[currentOrderStatus]?.has(orderStatus)) {
+        throw new HttpsError(
+          'failed-precondition',
+          `Printer cannot move order from "${currentOrderStatus || 'Unknown'}" to "${orderStatus}". Follow the fulfilment workflow or ask an admin for an override.`
+        );
+      }
+    }
+
+    tx.update(orderRef, {
+      orderStatus,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
   });
+
   await writeAuditLog({
     actorUid: req.auth.uid,
     actorEmail,
@@ -3478,6 +3520,14 @@ function normalizeOptionalTrackingUrl(raw: unknown): string {
   return '';
 }
 
+function buildTrackingCtaHtml(rawUrl: unknown): string {
+  const validTrackingUrl = normalizeOptionalTrackingUrl(rawUrl);
+  if (!validTrackingUrl) return '';
+  return `<div style="margin:20px 0;">
+        <a href="${escapeEmailHtml(validTrackingUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 22px;background:#7C3AED;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;border-radius:10px;">Track Your Order</a>
+      </div>`;
+}
+
 function sanitizeEmailErrorMessage(raw: unknown, secretToMask?: string): string {
   let msg = String(raw ?? 'Email delivery failed.').replace(/[\r\n]+/g, ' ').trim();
   if (secretToMask && secretToMask.trim()) {
@@ -3526,13 +3576,7 @@ function buildDispatchedEmailContent(params: {
   const safeCourier = escapeEmailHtml(params.courierName);
   const safeTracking = escapeEmailHtml(params.trackingNumber);
   const safeDispatchDate = escapeEmailHtml(params.dispatchDate);
-  const validTrackingUrl = normalizeOptionalTrackingUrl(params.trackingUrl);
-
-  const trackingCtaHtml = validTrackingUrl
-    ? `<div style="margin:20px 0;">
-        <a href="${escapeEmailHtml(validTrackingUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 22px;background:#7C3AED;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;border-radius:10px;">Track Your Order</a>
-      </div>`
-    : '';
+  const trackingCtaHtml = buildTrackingCtaHtml(params.trackingUrl);
 
   const orderIdRow =
     params.orderId && params.orderNumber && params.orderId !== params.orderNumber
@@ -3574,6 +3618,29 @@ function buildStandardTransactionalEmailContent(params: {
   const safeDesignId = escapeEmailHtml(params.designId || '');
 
   switch (params.templateId) {
+    case 'welcome':
+      return {
+        subject: 'Welcome to TapNex Smart Business Cards',
+        html: `<div style="font-family:sans-serif;max-width:600px;margin:auto;padding:24px;border:1px solid #E9E4F5;border-radius:12px;"><h2 style="color:#18142C;">Welcome to TapNex</h2><p>Dear ${safeName},</p><p>Your digital identity workspace is ready. Complete your profile and design your 85.6 × 54 mm SMART business card.</p></div>`,
+      };
+    case 'email_verification':
+      return {
+        subject: 'Verify Your TapNex Account Email',
+        html: '<div style="font-family:sans-serif;max-width:600px;margin:auto;padding:24px;"><h2 style="color:#18142C;">Verify Your Email</h2><p>Please click the verification link sent by Firebase Authentication to activate your account.</p></div>',
+      };
+    case 'password_reset':
+      return {
+        subject: 'Reset Your TapNex Password',
+        html: '<div style="font-family:sans-serif;max-width:600px;margin:auto;padding:24px;"><h2 style="color:#18142C;">Password Reset Request</h2><p>Follow the secure reset link sent to your email address.</p></div>',
+      };
+    case 'admin_new_order':
+      return {
+        subject: `New Paid Order Received: ${params.orderNumber || params.orderId}`,
+        html: wrapTapNexEmailShell({
+          heading: 'New Verified Order',
+          bodyHtml: `<p style="margin:0 0 12px;">Order <strong>${safeOrder}</strong> (${safeAmount ? `₹${safeAmount}` : 'amount unavailable'}) is awaiting printer assignment in the Admin Portal.</p>`,
+        }),
+      };
     case 'order_confirmation':
       return {
         subject: `Your Smart Business Card Order Is Confirmed! (${params.orderNumber || params.orderId})`,
@@ -3709,6 +3776,66 @@ function buildStandardTransactionalEmailContent(params: {
   }
 }
 
+type EmailTemplateReplacementValues = Record<string, string>;
+
+function renderEmailTemplateSubject(
+  template: string,
+  values: EmailTemplateReplacementValues
+): string {
+  const rendered = template.replace(/\{\{\s*([A-Z0-9_]+)\s*\}\}/g, (_match, key: string) =>
+    sanitizeEmailHeaderText(values[key] || '')
+  );
+  return sanitizeEmailHeaderText(rendered).slice(0, 300);
+}
+
+function renderEmailTemplateHtml(
+  template: string,
+  values: EmailTemplateReplacementValues
+): string {
+  return template.replace(/\{\{\s*([A-Z0-9_]+)\s*\}\}/g, (_match, key: string) => {
+    const value = values[key] || '';
+    // This placeholder is created exclusively by buildTrackingCtaHtml(), which
+    // validates the URL and HTML-escapes its attribute value. All other values
+    // are escaped as text before insertion into the administrator-authored HTML.
+    return key === 'TRACKING_CTA' ? value : escapeEmailHtml(value);
+  });
+}
+
+async function resolveTransactionalEmailContent(params: {
+  templateId: string;
+  values: EmailTemplateReplacementValues;
+  fallback: { subject: string; html: string };
+}): Promise<{ subject: string; html: string }> {
+  try {
+    const templateSnap = await db.collection('emailTemplates').doc(params.templateId).get();
+    if (!templateSnap.exists) return params.fallback;
+
+    const templateData = (templateSnap.data() || {}) as Record<string, unknown>;
+    const subjectTemplate = typeof templateData.subject === 'string' ? templateData.subject.trim() : '';
+    const htmlTemplate = typeof templateData.htmlBody === 'string' ? templateData.htmlBody.trim() : '';
+
+    // Ignore malformed or unexpectedly large stored templates and use the
+    // server-generated fallback instead of failing a transactional email.
+    if (
+      !subjectTemplate ||
+      !htmlTemplate ||
+      subjectTemplate.length > 500 ||
+      htmlTemplate.length > 200_000
+    ) {
+      return params.fallback;
+    }
+
+    const subject = renderEmailTemplateSubject(subjectTemplate, params.values);
+    const html = renderEmailTemplateHtml(htmlTemplate, params.values);
+    if (!subject || !html) return params.fallback;
+    return { subject, html };
+  } catch {
+    // Firestore template reads must never block delivery; retain the secure
+    // server-generated template whenever the custom template is unavailable.
+    return params.fallback;
+  }
+}
+
 async function logEmailNotification(params: {
   orderId: string | null;
   uid: string;
@@ -3757,8 +3884,6 @@ export const sendTransactionalEmail = onCall({ secrets: [resendApiKey] }, async 
     templateId?: unknown;
     variables?: Record<string, unknown>;
     to?: unknown;
-    subject?: unknown;
-    html?: unknown;
   };
 
   const templateId = typeof payload.templateId === 'string' ? payload.templateId.trim() : '';
@@ -3772,8 +3897,10 @@ export const sendTransactionalEmail = onCall({ secrets: [resendApiKey] }, async 
   let resolvedOrderId: string | null = null;
   let recipientUid = req.auth.uid;
   let recipientEmail = '';
-  let resolvedSubject = sanitizeEmailHeaderText(payload.subject);
-  let resolvedHtml = typeof payload.html === 'string' ? payload.html.trim() : '';
+  // Content is always generated server-side from the approved template or
+  // the server fallback. Client-supplied subject/html fields are intentionally ignored.
+  let resolvedSubject = '';
+  let resolvedHtml = '';
 
   if (ORDER_SCOPED_EMAIL_TEMPLATES.has(templateId) || payload.orderId !== undefined) {
     const orderId = assertValidDocId(payload.orderId, 'orderId');
@@ -3917,8 +4044,22 @@ export const sendTransactionalEmail = onCall({ secrets: [resendApiKey] }, async 
         dispatchDate,
         trackingUrl,
       });
-      resolvedSubject = built.subject;
-      resolvedHtml = built.html;
+      const resolved = await resolveTransactionalEmailContent({
+        templateId,
+        fallback: built,
+        values: {
+          CUSTOMER_NAME: customerName,
+          ORDER_NUMBER: orderNumber,
+          ORDER_ID: orderId,
+          COURIER_NAME: courierName,
+          TRACKING_NUMBER: trackingNumber,
+          DISPATCH_DATE: dispatchDate,
+          TRACKING_URL: normalizeOptionalTrackingUrl(trackingUrl),
+          TRACKING_CTA: buildTrackingCtaHtml(trackingUrl),
+        },
+      });
+      resolvedSubject = resolved.subject;
+      resolvedHtml = resolved.html;
     } else {
       const shippingAddr =
         orderData.shippingAddress && typeof orderData.shippingAddress === 'object'
@@ -3944,12 +4085,24 @@ export const sendTransactionalEmail = onCall({ secrets: [resendApiKey] }, async 
         amount,
         designId,
       });
-      if (!resolvedSubject) {
-        resolvedSubject = built.subject;
-      }
-      if (!resolvedHtml) {
-        resolvedHtml = built.html;
-      }
+      const resolved = await resolveTransactionalEmailContent({
+        templateId,
+        fallback: built,
+        values: {
+          CUSTOMER_NAME: customerName,
+          ORDER_NUMBER: orderNumber,
+          ORDER_ID: orderId,
+          AMOUNT: amount,
+          DESIGN_ID: designId,
+          COURIER_NAME: '',
+          TRACKING_NUMBER: '',
+          DISPATCH_DATE: '',
+          TRACKING_URL: '',
+          TRACKING_CTA: '',
+        },
+      });
+      resolvedSubject = resolved.subject;
+      resolvedHtml = resolved.html;
     }
   } else {
     if (actorRole !== 'ADMIN' && actorRole !== 'SUPERADMIN') {
@@ -3969,20 +4122,36 @@ export const sendTransactionalEmail = onCall({ secrets: [resendApiKey] }, async 
     if (typeof payload.to === 'string' && payload.to.trim() && (!recipientEmail || templateId === 'test_email')) {
       recipientEmail = payload.to.trim();
     }
+    const customerName = sanitizeEmailHeaderText(rawVariables.CUSTOMER_NAME || 'Valued Customer');
+    const orderNumber = sanitizeEmailHeaderText(rawVariables.ORDER_NUMBER || '');
+    const amount = sanitizeEmailHeaderText(rawVariables.AMOUNT || '');
+    const designId = sanitizeEmailHeaderText(rawVariables.DESIGN_ID || '');
     const built = buildStandardTransactionalEmailContent({
       templateId,
-      customerName: sanitizeEmailHeaderText(rawVariables.CUSTOMER_NAME || 'Valued Customer'),
-      orderNumber: sanitizeEmailHeaderText(rawVariables.ORDER_NUMBER || ''),
+      customerName,
+      orderNumber,
       orderId: '',
-      amount: sanitizeEmailHeaderText(rawVariables.AMOUNT || ''),
-      designId: sanitizeEmailHeaderText(rawVariables.DESIGN_ID || ''),
+      amount,
+      designId,
     });
-    if (!resolvedSubject) {
-      resolvedSubject = built.subject;
-    }
-    if (!resolvedHtml) {
-      resolvedHtml = built.html;
-    }
+    const resolved = await resolveTransactionalEmailContent({
+      templateId,
+      fallback: built,
+      values: {
+        CUSTOMER_NAME: customerName,
+        ORDER_NUMBER: orderNumber,
+        ORDER_ID: '',
+        AMOUNT: amount,
+        DESIGN_ID: designId,
+        COURIER_NAME: '',
+        TRACKING_NUMBER: '',
+        DISPATCH_DATE: '',
+        TRACKING_URL: '',
+        TRACKING_CTA: '',
+      },
+    });
+    resolvedSubject = resolved.subject;
+    resolvedHtml = resolved.html;
   }
 
   if (!isValidEmailAddress(recipientEmail)) {
@@ -4164,6 +4333,7 @@ export const sendTransactionalEmail = onCall({ secrets: [resendApiKey] }, async 
 // 15. createShippingRecord
 export const createShippingRecord = onCall(async (req) => {
   if (!req.auth) throw new HttpsError('unauthenticated', 'Auth required.');
+
   const actorRole = await assertRole(req.auth, ['PRINTER', 'ADMIN', 'SUPERADMIN']);
   const payload = (req.data || {}) as {
     orderId?: unknown;
@@ -4172,6 +4342,7 @@ export const createShippingRecord = onCall(async (req) => {
     trackingUrl?: unknown;
     dispatchDate?: unknown;
   };
+
   const orderId = assertValidDocId(payload.orderId, 'orderId');
   const courierName = sanitizeEmailHeaderText(payload.courierName);
   const trackingNumber = sanitizeEmailHeaderText(payload.trackingNumber);
@@ -4184,6 +4355,7 @@ export const createShippingRecord = onCall(async (req) => {
       'Courier name, tracking number, and dispatch date are required.'
     );
   }
+
   let safeTrackingUrl = '';
   if (rawTrackingUrl) {
     safeTrackingUrl = normalizeOptionalTrackingUrl(rawTrackingUrl);
@@ -4195,39 +4367,72 @@ export const createShippingRecord = onCall(async (req) => {
     }
   }
 
-  const orderSnap = await db.collection('orders').doc(orderId).get();
-  if (!orderSnap.exists) {
-    throw new HttpsError('not-found', `Order ${orderId} not found.`);
-  }
-  const orderData = orderSnap.data() || {};
-  const linkedPrinterId = actorRole === 'PRINTER' ? await getActiveLinkedPrinterId(req.auth.uid) : '';
-  if (actorRole === 'PRINTER' && orderData.printerId !== linkedPrinterId) {
-    throw new HttpsError('permission-denied', 'Printer can only dispatch orders assigned to its linked Print Auth ID.');
-  }
-  const effectivePrinterId = typeof orderData.printerId === 'string' && orderData.printerId
-    ? orderData.printerId
-    : 'admin_inhouse';
-  const ref = db.collection('shippingRecords').doc();
-  await ref.set({
-    shippingId: ref.id,
-    orderId,
-    uid: orderData.uid,
-    printerId: effectivePrinterId,
-    courierName,
-    trackingNumber,
-    trackingUrl: safeTrackingUrl,
-    dispatchDate,
-    createdAt: FieldValue.serverTimestamp(),
+  const linkedPrinterId =
+    actorRole === 'PRINTER' ? await getActiveLinkedPrinterId(req.auth.uid) : '';
+
+  const orderRef = db.collection('orders').doc(orderId);
+  // A stable per-order ID prevents retries from creating additional records.
+  const shippingRef = db.collection('shippingRecords').doc(`dispatch_${orderId}`);
+
+  await db.runTransaction(async (transaction) => {
+    const orderSnap = await transaction.get(orderRef);
+
+    if (!orderSnap.exists) {
+      throw new HttpsError('not-found', `Order ${orderId} not found.`);
+    }
+
+    const orderData = orderSnap.data() || {};
+
+    if (actorRole === 'PRINTER' && orderData.printerId !== linkedPrinterId) {
+      throw new HttpsError(
+        'permission-denied',
+        'Printer can only dispatch orders assigned to its linked Print Auth ID.'
+      );
+    }
+
+    if (orderData.orderStatus !== 'Ready for Dispatch') {
+      throw new HttpsError(
+        'failed-precondition',
+        `Order cannot be dispatched from its current status: ${String(orderData.orderStatus || 'Unknown')}.`
+      );
+    }
+
+    const existingShippingSnap = await transaction.get(shippingRef);
+    if (existingShippingSnap.exists) {
+      throw new HttpsError(
+        'already-exists',
+        'A shipping record already exists for this order.'
+      );
+    }
+
+    const effectivePrinterId =
+      typeof orderData.printerId === 'string' && orderData.printerId
+        ? orderData.printerId
+        : 'admin_inhouse';
+
+    transaction.set(shippingRef, {
+      shippingId: shippingRef.id,
+      orderId,
+      uid: orderData.uid,
+      printerId: effectivePrinterId,
+      courierName,
+      trackingNumber,
+      trackingUrl: safeTrackingUrl,
+      dispatchDate,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    transaction.update(orderRef, {
+      orderStatus: 'Dispatched',
+      courierName,
+      trackingNumber,
+      trackingUrl: safeTrackingUrl,
+      dispatchDate,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
   });
-  await db.collection('orders').doc(orderId).update({
-    orderStatus: 'Dispatched',
-    courierName,
-    trackingNumber,
-    trackingUrl: safeTrackingUrl,
-    dispatchDate,
-    updatedAt: FieldValue.serverTimestamp(),
-  });
-  return { shippingId: ref.id };
+
+  return { shippingId: shippingRef.id };
 });
 
 // 16. exportAdminReport
