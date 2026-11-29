@@ -18,6 +18,7 @@ import {
   ExternalLink,
   BookOpen,
   ShoppingBag,
+  LifeBuoy,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { TAPNEX_LOGO_URL } from './PublicLayout';
@@ -142,6 +143,18 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({ portal, title, child
     },
     { label: 'Shop & Smart Tags', to: '/admin/shop', icon: ShoppingBag },
     { label: 'URL QR Generator', to: '/superadmin/qr-generator', icon: QrCode },
+    {
+      label: 'Email & Resend',
+      to: '/superadmin/email',
+      icon: Mail,
+      activePrefixes: ['/superadmin/email'],
+    },
+    {
+      label: 'Support Tickets',
+      to: '/superadmin/support',
+      icon: LifeBuoy,
+      activePrefixes: ['/superadmin/support'],
+    },
     {
       label: 'Gateways & System Settings',
       to: '/superadmin/system-settings',

@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { QrCode, Download, ShieldCheck, CheckCircle2, AlertTriangle, Trash2, RotateCcw, CreditCard, Settings } from 'lucide-react';
+import { QrCode, Download, ShieldCheck, CheckCircle2, AlertTriangle, Trash2, RotateCcw, CreditCard, Settings, Mail, LifeBuoy } from 'lucide-react';
 import { PortalLayout } from '../../components/PortalLayout';
 import { PaymentGatewaySettingsPanel } from '../../components/PaymentGatewaySettingsPanel';
+import {
+  EmailDeliveryManagementPanel,
+  EmailTemplatesManagementPanel,
+  SupportTicketsManagementPanel,
+} from '../../components/EmailAndSupportPanels';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -101,12 +106,22 @@ export const SuperAdminDashboardPage: React.FC = () => {
               Razorpay ({health?.razorpayMode === 'live' ? 'Live' : 'Sandbox'}), Cashfree, Easebuzz, PayU, GPay &amp; UPI.
             </p>
           </div>
-          <div className="bg-white border border-[#E9E4F5] rounded-xl p-5">
-            <div className="text-xs text-slate-500">Transactional Email (Resend)</div>
-            <div className="mt-1.5 font-display text-lg font-bold text-[#18142C]">
-              {health?.resendConfigured ? 'Connected (Live)' : 'API Key Pending'}
+          <div className="bg-white border border-[#E9E4F5] rounded-xl p-5 flex flex-col justify-between gap-2">
+            <div>
+              <div className="text-xs text-slate-500">Transactional Email (Resend)</div>
+              <div className="mt-1.5 font-display text-lg font-bold text-[#18142C]">
+                {health?.resendConfigured ? 'Connected (Live)' : 'API Key Pending'}
+              </div>
+              <p className="mt-1 text-xs text-slate-500">Set RESEND_API_KEY in Firebase Functions Secrets to send live emails.</p>
             </div>
-            <p className="mt-1 text-xs text-slate-500">Set RESEND_API_KEY in Firebase Functions Secrets to send live emails.</p>
+            <div className="pt-1 flex flex-wrap gap-3 text-xs font-semibold">
+              <Link to="/superadmin/email" className="text-[#7C3AED] hover:text-[#6D28D9] hover:underline">
+                Open Email &amp; Resend →
+              </Link>
+              <Link to="/superadmin/support" className="text-[#18142C] hover:text-[#6D28D9] hover:underline">
+                Support Tickets →
+              </Link>
+            </div>
           </div>
           <div className="bg-white border border-[#E9E4F5] rounded-xl p-5">
             <div className="text-xs text-slate-500">Initial Bootstrap Guard</div>
@@ -774,6 +789,80 @@ export const SuperAdminSystemSettingsPage: React.FC = () => {
         </section>
       </div>
       )}
+    </PortalLayout>
+  );
+};
+
+// 6. SuperAdmin Email Delivery & Templates
+export const SuperAdminEmailPage: React.FC = () => {
+  const [subTab, setSubTab] = useState<'delivery' | 'templates'>('delivery');
+  const [logsCount, setLogsCount] = useState<number | null>(null);
+
+  return (
+    <PortalLayout portal="superadmin" title="Email Delivery & Templates">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2 bg-white border border-[#E9E4F5] rounded-2xl p-2">
+          <button
+            type="button"
+            onClick={() => setSubTab('delivery')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+              subTab === 'delivery'
+                ? 'bg-[#7C3AED] text-white shadow-xs'
+                : 'text-[#64607D] hover:bg-[#F3EEFF] hover:text-[#18142C]'
+            }`}
+          >
+            <Mail className="h-3.5 w-3.5" />
+            <span>Email Delivery &amp; Resend{logsCount !== null ? ` (${logsCount})` : ''}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('templates')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+              subTab === 'templates'
+                ? 'bg-[#7C3AED] text-white shadow-xs'
+                : 'text-[#64607D] hover:bg-[#F3EEFF] hover:text-[#18142C]'
+            }`}
+          >
+            <span>Transactional Email Templates</span>
+          </button>
+        </div>
+
+        <Link
+          to="/superadmin/support"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#DDD6FE] bg-white hover:bg-[#F3EEFF] text-xs font-semibold text-[#18142C] transition-colors"
+        >
+          <LifeBuoy className="h-3.5 w-3.5 text-[#7C3AED]" />
+          <span>Open Support Tickets</span>
+        </Link>
+      </div>
+
+      {subTab === 'delivery' ? (
+        <EmailDeliveryManagementPanel onLogsCountChange={setLogsCount} />
+      ) : (
+        <EmailTemplatesManagementPanel />
+      )}
+    </PortalLayout>
+  );
+};
+
+// 7. SuperAdmin Support Tickets
+export const SuperAdminSupportPage: React.FC = () => {
+  return (
+    <PortalLayout portal="superadmin" title="Customer Support Tickets">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-[#64607D]">
+          Review customer support requests, post admin responses, and update ticket resolution statuses.
+        </p>
+        <Link
+          to="/superadmin/email"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#DDD6FE] bg-white hover:bg-[#F3EEFF] text-xs font-semibold text-[#18142C] transition-colors"
+        >
+          <Mail className="h-3.5 w-3.5 text-[#7C3AED]" />
+          <span>Open Email &amp; Resend</span>
+        </Link>
+      </div>
+
+      <SupportTicketsManagementPanel />
     </PortalLayout>
   );
 };

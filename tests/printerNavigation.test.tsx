@@ -461,4 +461,19 @@ describe('Printer role navigation and Customer Portal isolation', () => {
     expect(loggedOutHtml).toContain('>Login<');
     expect(loggedOutHtml).not.toContain('>Printer Portal<');
   });
+
+  it('11. renders separate Email & Resend and Support Tickets sidebar menus for SUPERADMIN', () => {
+    setAuthSession('SUPERADMIN');
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={['/superadmin/email']}>
+        <PortalLayout portal="superadmin" title="Email Delivery & Templates">
+          <div>SuperAdmin Email</div>
+        </PortalLayout>
+      </MemoryRouter>
+    );
+    expect(html).toContain('href="/superadmin/email"');
+    expect(html).toContain('Email &amp; Resend');
+    expect(html).toContain('href="/superadmin/support"');
+    expect(html).toContain('Support Tickets');
+  });
 });

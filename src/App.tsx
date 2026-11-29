@@ -82,9 +82,11 @@ import { AdminShopPage } from './pages/admin/AdminShopPage';
 // SuperAdmin Portal Pages
 import {
   SuperAdminDashboardPage,
+  SuperAdminEmailPage,
   SuperAdminPermissionsPage,
   SuperAdminQrGeneratorPage,
   SuperAdminRolesPage,
+  SuperAdminSupportPage,
   SuperAdminSystemSettingsPage,
 } from './pages/superadmin/SuperAdminPages';
 
@@ -434,6 +436,22 @@ export default function App() {
               element={
                 <ProtectedRoute allowedRoles={SUPERADMIN_PORTAL_ALLOWED_ROLES}>
                   <SuperAdminQrGeneratorPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/superadmin/email"
+              element={
+                <ProtectedRoute allowedRoles={SUPERADMIN_PORTAL_ALLOWED_ROLES}>
+                  <SuperAdminEmailPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/superadmin/support"
+              element={
+                <ProtectedRoute allowedRoles={SUPERADMIN_PORTAL_ALLOWED_ROLES}>
+                  <SuperAdminSupportPage />
                 </ProtectedRoute>
               }
             />
