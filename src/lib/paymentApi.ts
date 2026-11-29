@@ -35,6 +35,18 @@ export interface VerifyPaymentResponse {
   gatewayPaymentId: string;
   amountPaise: number;
 }
+export interface CreateCashfreePaymentOrderResponse {
+  gatewayOrderId: string;
+  paymentSessionId: string;
+  amountPaise: number;
+  currency: 'INR';
+  mode: 'sandbox' | 'live';
+  subtotal: number;
+  tax: number;
+  shipping: number;
+  total: number;
+  reused: boolean;
+}
 
 export interface GeneratePurchasedQrResponse {
   qrCodeId: string;
@@ -156,6 +168,42 @@ export async function verifyPayment(
   }
 }
 
+export async function createCashfreePaymentOrder(
+  orderId: string
+): Promise<CreateCashfreePaymentOrderResponse> {
+  await requireAuthenticatedSession();
+  const callable = httpsCallable<{ orderId: string }, CreateCashfreePaymentOrderResponse>(
+    functions,
+    'createCashfreePaymentOrder'
+  );
+  try {
+    const res = await callable({ orderId });
+    return res.data;
+  } catch (err) {
+    throw new Error(extractCallableErrorMessage(err, 'Unable to initialize Cashfree checkout.'));
+  }
+}
+
+export async function verifyCashfreePayment(
+  orderId: string
+): Promise<VerifyPaymentResponse> {
+  await requireAuthenticatedSession();
+  const callable = httpsCallable<{ orderId: string }, VerifyPaymentResponse>(
+    functions,
+    'verifyCashfreePayment'
+  );
+  try {
+    const res = await callable({ orderId });
+    return res.data;
+  } catch (err) {
+    const wrapped = new Error(extractCallableErrorMessage(err, 'Cashfree payment is not yet verified by the server.')) as Error & { code?: string };
+    const code = err && typeof err === 'object' && 'code' in err
+      ? (err as { code?: unknown }).code
+      : undefined;
+    if (typeof code === 'string') wrapped.code = code;
+    throw wrapped;
+  }
+}
 export async function generatePurchasedQr(
   orderId: string
 ): Promise<GeneratePurchasedQrResponse> {

@@ -44,7 +44,7 @@ export const DEFAULT_PAYMENT_GATEWAYS: Record<PaymentGatewayId, PaymentGatewayCo
   cashfree: {
     id: 'cashfree',
     label: 'Cashfree Payments',
-    enabled: true,
+    enabled: false,
     mode: 'sandbox',
     publicKeyId: '',
     merchantId: '',
@@ -53,7 +53,7 @@ export const DEFAULT_PAYMENT_GATEWAYS: Record<PaymentGatewayId, PaymentGatewayCo
   easebuzz: {
     id: 'easebuzz',
     label: 'Easebuzz',
-    enabled: true,
+    enabled: false,
     mode: 'sandbox',
     publicKeyId: '',
     merchantId: '',
@@ -62,7 +62,7 @@ export const DEFAULT_PAYMENT_GATEWAYS: Record<PaymentGatewayId, PaymentGatewayCo
   payu: {
     id: 'payu',
     label: 'PayU India',
-    enabled: true,
+    enabled: false,
     mode: 'sandbox',
     publicKeyId: '',
     merchantId: '',
@@ -71,7 +71,7 @@ export const DEFAULT_PAYMENT_GATEWAYS: Record<PaymentGatewayId, PaymentGatewayCo
   gpay: {
     id: 'gpay',
     label: 'Google Pay (GPay)',
-    enabled: true,
+    enabled: false,
     mode: 'sandbox',
     merchantId: '',
     upiId: 'tapnex@okaxis',
@@ -81,7 +81,7 @@ export const DEFAULT_PAYMENT_GATEWAYS: Record<PaymentGatewayId, PaymentGatewayCo
   upi: {
     id: 'upi',
     label: 'Direct UPI / QR',
-    enabled: true,
+    enabled: false,
     mode: 'sandbox',
     upiId: 'tapnex@upi',
     upiPayeeName: 'TapNex Smart Cards',

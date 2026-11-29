@@ -666,7 +666,11 @@ describe('Multi-Gateway Payments, Blank Template Studio & Admin Profile Approval
     expect(merged.razorpay.enabled).toBe(false);
     expect(merged.razorpay.mode).toBe('live');
     expect(merged.razorpay.publicKeyId).toBe('rzp_live_123');
-    expect(merged.cashfree.enabled).toBe(true);
+    expect(merged.cashfree.enabled).toBe(false);
+    const explicitlyEnabledCashfree = mergePaymentGateways({
+      cashfree: { enabled: true, mode: 'sandbox' },
+    });
+    expect(explicitlyEnabledCashfree.cashfree.enabled).toBe(true);
     expect(merged.easebuzz.mode).toBe('sandbox');
     expect(merged.gpay.upiId).toBe('business@okaxis');
   });
@@ -1374,8 +1378,11 @@ describe('Smart Safety Tags Shop, Multi-Profile Types, Auto-Slugs & Family Reuse
     );
     expect(panelSrc).not.toContain('/api/payments/test-gateway');
     expect(panelSrc).toContain('Firebase Secret Manager');
-    expect(panelSrc).toContain('Temporarily Unavailable');
-    expect(panelSrc).toContain('RAZORPAY_KEY_ID');
+    expect(panelSrc).toContain('Hosted checkout + server verification');
+    expect(panelSrc).toContain('createCashfreePaymentOrder');
+    expect(panelSrc).toContain('verifyCashfreePayment');
+    expect(panelSrc).toContain('cashfreeWebhook');
+    expect(panelSrc).not.toContain('RAZORPAY_KEY_ID');
 
     for (const relCheckout of [
       'src/pages/customer/CustomerStudioCheckoutPages.tsx',
