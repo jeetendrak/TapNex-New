@@ -120,6 +120,47 @@ async function requireAuthenticatedSession(): Promise<void> {
   await user.getIdToken();
 }
 
+export class GatewayFunctionUnavailableError extends Error {
+  readonly functionName: string;
+  constructor(functionName: string, message?: string) {
+    super(
+      message ||
+        `Cloud Function "${functionName}" is not deployed yet on Firebase. Run "firebase deploy --only functions" to enable portal credential saving and live connection tests.`
+    );
+    this.name = 'GatewayFunctionUnavailableError';
+    this.functionName = functionName;
+  }
+}
+
+export function isGatewayFunctionUnavailableError(err: unknown): boolean {
+  if (err instanceof GatewayFunctionUnavailableError) return true;
+  if (!err || typeof err !== 'object') return false;
+  const maybe = err as { code?: unknown; message?: unknown; details?: unknown };
+  const code = typeof maybe.code === 'string' ? maybe.code.toLowerCase() : '';
+  const msg = typeof maybe.message === 'string' ? maybe.message.trim() : '';
+  if (code === 'functions/not-found' || code === 'functions/unimplemented') {
+    return true;
+  }
+  if (code === 'functions/internal' && (/^internal(\s*\[0\])?$/i.test(msg) || msg === '')) {
+    return true;
+  }
+  if (/^internal\s*\[0\]$/i.test(msg) || /not deployed yet on firebase/i.test(msg)) {
+    return true;
+  }
+  return false;
+}
+
+function wrapGatewayManagementError(
+  err: unknown,
+  functionName: string,
+  fallback: string
+): Error {
+  if (isGatewayFunctionUnavailableError(err)) {
+    return new GatewayFunctionUnavailableError(functionName);
+  }
+  return new Error(extractCallableErrorMessage(err, fallback));
+}
+
 function extractCallableErrorMessage(err: unknown, fallback: string): string {
   if (err && typeof err === 'object') {
     const maybeErr = err as { message?: unknown; details?: unknown };
@@ -127,7 +168,10 @@ function extractCallableErrorMessage(err: unknown, fallback: string): string {
       return maybeErr.details.trim();
     }
     if (typeof maybeErr.message === 'string' && maybeErr.message.trim()) {
-      return maybeErr.message.replace(/^FirebaseError:\s*/i, '').trim();
+      const cleaned = maybeErr.message.replace(/^FirebaseError:\s*/i, '').trim();
+      if (!/^internal\s*\[0\]$/i.test(cleaned) && !/^internal$/i.test(cleaned)) {
+        return cleaned;
+      }
     }
   }
   return fallback;
@@ -415,7 +459,11 @@ export async function getPaymentGatewayCredentialsStatus(): Promise<GatewayCrede
     const res = await callable({});
     return res.data;
   } catch (err) {
-    throw new Error(extractCallableErrorMessage(err, 'Unable to load payment gateway credential status.'));
+    throw wrapGatewayManagementError(
+      err,
+      'getPaymentGatewayCredentialsStatus',
+      'Unable to load payment gateway credential status.'
+    );
   }
 }
 
@@ -434,7 +482,11 @@ export async function savePaymentGatewayCredentials(params: {
     const res = await callable(params);
     return res.data;
   } catch (err) {
-    throw new Error(extractCallableErrorMessage(err, 'Unable to save payment gateway credentials.'));
+    throw wrapGatewayManagementError(
+      err,
+      'savePaymentGatewayCredentials',
+      'Unable to save payment gateway credentials.'
+    );
   }
 }
 
@@ -453,6 +505,10 @@ export async function testPaymentGatewayConnection(params: {
     const res = await callable(params);
     return res.data;
   } catch (err) {
-    throw new Error(extractCallableErrorMessage(err, 'Gateway connection test failed.'));
+    throw wrapGatewayManagementError(
+      err,
+      'testPaymentGatewayConnection',
+      'Gateway connection test failed.'
+    );
   }
 }

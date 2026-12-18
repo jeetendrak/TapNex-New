@@ -1856,6 +1856,19 @@ describe('Smart Safety Tags Shop, Multi-Profile Types, Auto-Slugs & Family Reuse
     expect(panelSrc).toContain('XCircle');
     expect(panelSrc).toContain('testPaymentGatewayConnection');
     expect(panelSrc).toContain('savePaymentGatewayCredentials');
+    expect(panelSrc).toContain('isGatewayFunctionUnavailableError');
+    const handleSaveStart = panelSrc.indexOf('const handleSave');
+    expect(handleSaveStart).toBeGreaterThan(-1);
+    const handleSaveBody = panelSrc.slice(handleSaveStart);
+    expect(handleSaveBody.indexOf('await saveAppSettings(')).toBeLessThan(
+      handleSaveBody.indexOf('await savePaymentGatewayCredentials(')
+    );
+    const paymentApiSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/lib/paymentApi.ts'),
+      'utf8'
+    );
+    expect(paymentApiSrc).toContain('GatewayFunctionUnavailableError');
+    expect(paymentApiSrc).toContain('firebase deploy --only functions');
     expect(rulesSrc).toContain('match /privateGatewaySecrets/{gatewayKey}');
     expect(rulesSrc).toContain('allow read, write: if false;');
   });

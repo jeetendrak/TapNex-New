@@ -5974,50 +5974,46 @@ function buildGatewaySlotStatus(
   };
 }
 
-// 27. getPaymentGatewayCredentialsStatus
-export const getPaymentGatewayCredentialsStatus = onCall(
-  {
-    secrets: [
-      razorpayKeyId,
-      razorpayKeySecret,
-      cashfreeSandboxClientId,
-      cashfreeSandboxClientSecret,
-      cashfreeLiveClientId,
-      cashfreeLiveClientSecret,
-    ],
-  },
-  async (req) => {
-    if (!req.auth) throw new HttpsError('unauthenticated', 'Auth required.');
-    await assertRole(req.auth, ['SUPERADMIN']);
-
-    const [rzpSnap, cfSandboxSnap, cfLiveSnap] = await Promise.all([
-      db.collection('privateGatewaySecrets').doc('razorpay').get(),
-      db.collection('privateGatewaySecrets').doc('cashfree_sandbox').get(),
-      db.collection('privateGatewaySecrets').doc('cashfree_live').get(),
-    ]);
-
-    return {
-      razorpay: buildGatewaySlotStatus(
-        'razorpay',
-        rzpSnap.exists ? (rzpSnap.data() as Record<string, unknown>) : undefined,
-        razorpayKeyId.value().trim(),
-        razorpayKeySecret.value().trim()
-      ),
-      cashfree_sandbox: buildGatewaySlotStatus(
-        'cashfree_sandbox',
-        cfSandboxSnap.exists ? (cfSandboxSnap.data() as Record<string, unknown>) : undefined,
-        cashfreeSandboxClientId.value().trim(),
-        cashfreeSandboxClientSecret.value().trim()
-      ),
-      cashfree_live: buildGatewaySlotStatus(
-        'cashfree_live',
-        cfLiveSnap.exists ? (cfLiveSnap.data() as Record<string, unknown>) : undefined,
-        cashfreeLiveClientId.value().trim(),
-        cashfreeLiveClientSecret.value().trim()
-      ),
-    };
+function safeSecretValue(param: { value: () => string }): string {
+  try {
+    return (param.value() || '').trim();
+  } catch {
+    return '';
   }
-);
+}
+
+// 27. getPaymentGatewayCredentialsStatus
+export const getPaymentGatewayCredentialsStatus = onCall(async (req) => {
+  if (!req.auth) throw new HttpsError('unauthenticated', 'Auth required.');
+  await assertRole(req.auth, ['SUPERADMIN']);
+
+  const [rzpSnap, cfSandboxSnap, cfLiveSnap] = await Promise.all([
+    db.collection('privateGatewaySecrets').doc('razorpay').get(),
+    db.collection('privateGatewaySecrets').doc('cashfree_sandbox').get(),
+    db.collection('privateGatewaySecrets').doc('cashfree_live').get(),
+  ]);
+
+  return {
+    razorpay: buildGatewaySlotStatus(
+      'razorpay',
+      rzpSnap.exists ? (rzpSnap.data() as Record<string, unknown>) : undefined,
+      safeSecretValue(razorpayKeyId),
+      safeSecretValue(razorpayKeySecret)
+    ),
+    cashfree_sandbox: buildGatewaySlotStatus(
+      'cashfree_sandbox',
+      cfSandboxSnap.exists ? (cfSandboxSnap.data() as Record<string, unknown>) : undefined,
+      safeSecretValue(cashfreeSandboxClientId),
+      safeSecretValue(cashfreeSandboxClientSecret)
+    ),
+    cashfree_live: buildGatewaySlotStatus(
+      'cashfree_live',
+      cfLiveSnap.exists ? (cfLiveSnap.data() as Record<string, unknown>) : undefined,
+      safeSecretValue(cashfreeLiveClientId),
+      safeSecretValue(cashfreeLiveClientSecret)
+    ),
+  };
+});
 
 // 28. savePaymentGatewayCredentials
 export const savePaymentGatewayCredentials = onCall(async (req) => {
@@ -6108,85 +6104,90 @@ export const savePaymentGatewayCredentials = onCall(async (req) => {
 });
 
 // 29. testPaymentGatewayConnection
-export const testPaymentGatewayConnection = onCall(
-  {
-    secrets: [
-      razorpayKeyId,
-      razorpayKeySecret,
-      cashfreeSandboxClientId,
-      cashfreeSandboxClientSecret,
-      cashfreeLiveClientId,
-      cashfreeLiveClientSecret,
-    ],
-  },
-  async (req) => {
-    if (!req.auth) throw new HttpsError('unauthenticated', 'Auth required.');
-    await assertRole(req.auth, ['SUPERADMIN']);
+export const testPaymentGatewayConnection = onCall(async (req) => {
+  if (!req.auth) throw new HttpsError('unauthenticated', 'Auth required.');
+  await assertRole(req.auth, ['SUPERADMIN']);
 
-    const data = (req.data || {}) as {
-      gateway?: unknown;
-      mode?: unknown;
-      clientId?: unknown;
-      clientSecret?: unknown;
+  const data = (req.data || {}) as {
+    gateway?: unknown;
+    mode?: unknown;
+    clientId?: unknown;
+    clientSecret?: unknown;
+  };
+
+  const gateway = data.gateway === 'razorpay' || data.gateway === 'cashfree' ? data.gateway : null;
+  if (!gateway) {
+    throw new HttpsError('invalid-argument', 'Supported gateway ("razorpay" or "cashfree") is required.');
+  }
+
+  const mode: 'sandbox' | 'live' = data.mode === 'live' ? 'live' : 'sandbox';
+  const slotKey: GatewayCredSlotKey = gateway === 'razorpay' ? 'razorpay' : `cashfree_${mode}`;
+  const suppliedId = typeof data.clientId === 'string' ? data.clientId.trim() : '';
+  const suppliedSecret = typeof data.clientSecret === 'string' ? data.clientSecret.trim() : '';
+  const testedAt = new Date().toISOString();
+
+  const docSnap = await db.collection('privateGatewaySecrets').doc(slotKey).get();
+  const docData = docSnap.exists ? ((docSnap.data() || {}) as Record<string, unknown>) : undefined;
+  const savedId = typeof docData?.clientId === 'string' ? docData.clientId.trim() : '';
+  const savedSecret = typeof docData?.clientSecret === 'string' ? docData.clientSecret.trim() : '';
+
+  if (suppliedId && !suppliedSecret && suppliedId !== savedId) {
+    throw new HttpsError(
+      'invalid-argument',
+      'Please enter the Secret Key (x-secret-key) for the new App ID before testing.'
+    );
+  }
+
+  let testClientId = '';
+  let testClientSecret = '';
+  let testingSavedRecord = false;
+
+  if (suppliedId && suppliedSecret) {
+    testClientId = suppliedId;
+    testClientSecret = suppliedSecret;
+  } else if (!suppliedId && suppliedSecret && savedId) {
+    testClientId = savedId;
+    testClientSecret = suppliedSecret;
+  } else if (savedId && savedSecret) {
+    testClientId = savedId;
+    testClientSecret = savedSecret;
+    testingSavedRecord = true;
+  } else if (gateway === 'razorpay') {
+    const envId = safeSecretValue(razorpayKeyId);
+    const envSecret = safeSecretValue(razorpayKeySecret);
+    if (envId && envSecret) {
+      testClientId = envId;
+      testClientSecret = envSecret;
+      testingSavedRecord = true;
+    }
+  } else {
+    const envId = safeSecretValue(mode === 'live' ? cashfreeLiveClientId : cashfreeSandboxClientId);
+    const envSecret = safeSecretValue(
+      mode === 'live' ? cashfreeLiveClientSecret : cashfreeSandboxClientSecret
+    );
+    if (envId && envSecret) {
+      testClientId = envId;
+      testClientSecret = envSecret;
+      testingSavedRecord = true;
+    }
+  }
+
+  if (!testClientId || !testClientSecret) {
+    return {
+      ok: false,
+      gateway,
+      mode,
+      slotKey,
+      statusCode: 0,
+      message:
+        'No App ID or Secret Key saved or entered yet. Enter App ID (x-client-id) and Secret Key (x-secret-key) above to test.',
+      testedAt,
     };
+  }
 
-    const gateway = data.gateway === 'razorpay' || data.gateway === 'cashfree' ? data.gateway : null;
-    if (!gateway) {
-      throw new HttpsError('invalid-argument', 'Supported gateway ("razorpay" or "cashfree") is required.');
-    }
-
-    const mode: 'sandbox' | 'live' = data.mode === 'live' ? 'live' : 'sandbox';
-    const slotKey: GatewayCredSlotKey = gateway === 'razorpay' ? 'razorpay' : `cashfree_${mode}`;
-    const suppliedId = typeof data.clientId === 'string' ? data.clientId.trim() : '';
-    const suppliedSecret = typeof data.clientSecret === 'string' ? data.clientSecret.trim() : '';
-
-    if (suppliedId && !suppliedSecret) {
-      const savedSnap = await db.collection('privateGatewaySecrets').doc(slotKey).get();
-      const savedId = savedSnap.exists && typeof savedSnap.data()?.clientId === 'string'
-        ? String(savedSnap.data()?.clientId || '').trim()
-        : '';
-      if (suppliedId !== savedId) {
-        throw new HttpsError(
-          'invalid-argument',
-          'Please enter the Secret Key (x-secret-key) for the new App ID before testing.'
-        );
-      }
-    }
-
-    let testClientId = '';
-    let testClientSecret = '';
-    let testingSavedRecord = false;
-
-    if (suppliedId && suppliedSecret) {
-      testClientId = suppliedId;
-      testClientSecret = suppliedSecret;
-    } else {
-      const docSnap = await db.collection('privateGatewaySecrets').doc(slotKey).get();
-      const docData = docSnap.exists ? ((docSnap.data() || {}) as Record<string, unknown>) : undefined;
-      const savedId = typeof docData?.clientId === 'string' ? docData.clientId.trim() : '';
-      const savedSecret = typeof docData?.clientSecret === 'string' ? docData.clientSecret.trim() : '';
-
-      if (savedId && savedSecret) {
-        testClientId = savedId;
-        testClientSecret = savedSecret;
-        testingSavedRecord = true;
-      } else if (gateway === 'razorpay') {
-        const envCreds = requireRazorpayApiCredentials();
-        testClientId = envCreds.keyId;
-        testClientSecret = envCreds.keySecret;
-        testingSavedRecord = true;
-      } else {
-        const envCreds = requireCashfreeApiCredentials(mode);
-        testClientId = envCreds.clientId;
-        testClientSecret = envCreds.clientSecret;
-        testingSavedRecord = true;
-      }
-    }
-
-    const testedAt = new Date().toISOString();
-    let ok = false;
-    let message = '';
-    let statusCode = 0;
+  let ok = false;
+  let message = '';
+  let statusCode = 0;
 
     try {
       const controller = new AbortController();

@@ -4280,6 +4280,15 @@ describe('Cashfree Backend Security, Pricing & Webhooks', () => {
       data: { orderId: 'cf_portal_vault_order' },
     });
     expect(checkoutRes.paymentSessionId).toBe('session_portal_1');
+
+    delete process.env.CASHFREE_LIVE_CLIENT_ID;
+    delete process.env.CASHFREE_LIVE_CLIENT_SECRET;
+    const unconfiguredRes = await mod.testPaymentGatewayConnection({
+      auth: { uid: 'super_uid', token: { email: 'super@tapnex.test', email_verified: true } },
+      data: { gateway: 'cashfree', mode: 'live' },
+    });
+    expect(unconfiguredRes.ok).toBe(false);
+    expect(String(unconfiguredRes.message)).toContain('No App ID or Secret Key saved or entered yet');
   });
 });
 

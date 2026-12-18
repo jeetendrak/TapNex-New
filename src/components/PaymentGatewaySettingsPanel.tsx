@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   CreditCard,
   Eye,
   EyeOff,
   KeyRound,
   Loader2,
+  RefreshCw,
   Save,
   ShieldCheck,
   Smartphone,
@@ -18,6 +20,7 @@ import { PAYMENT_GATEWAY_ORDER } from '../lib/constants';
 import { mergePaymentGateways, saveAppSettings } from '../lib/firestoreService';
 import {
   getPaymentGatewayCredentialsStatus,
+  isGatewayFunctionUnavailableError,
   savePaymentGatewayCredentials,
   testPaymentGatewayConnection,
   type GatewayConnectionTestResult,
@@ -39,6 +42,16 @@ const EMPTY_CRED_DRAFT: CredentialDraftState = {
   showSecret: false,
 };
 
+function makeEmptySlotStatus(slotKey: GatewayCredSlotKey): GatewayCredentialSlotStatus {
+  return {
+    slotKey,
+    configured: false,
+    source: 'none',
+    appIdMasked: '',
+    secretMasked: '',
+  };
+}
+
 export const PaymentGatewaySettingsPanel: React.FC = () => {
   const { userRecord, appSettings, refreshSettings } = useAuth();
   const { notify } = useToast();
@@ -49,6 +62,8 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
 
   const [credStatus, setCredStatus] = useState<GatewayCredentialsStatusMap | null>(null);
   const [loadingCreds, setLoadingCreds] = useState(false);
+  const [backendState, setBackendState] = useState<'checking' | 'ready' | 'undeployed' | 'error'>('checking');
+  const [backendErrorMsg, setBackendErrorMsg] = useState('');
   const [credInputs, setCredInputs] = useState<Record<GatewayCredSlotKey, CredentialDraftState>>({
     razorpay: { ...EMPTY_CRED_DRAFT },
     cashfree_sandbox: { ...EMPTY_CRED_DRAFT },
@@ -70,8 +85,18 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
     try {
       const status = await getPaymentGatewayCredentialsStatus();
       setCredStatus(status);
-    } catch {
-      // SuperAdmin panel remains functional even if Cloud Functions emulator isn't running locally
+      setBackendState('ready');
+      setBackendErrorMsg('');
+    } catch (err) {
+      if (isGatewayFunctionUnavailableError(err)) {
+        setBackendState('undeployed');
+        setBackendErrorMsg(err instanceof Error ? err.message : '');
+      } else {
+        setBackendState('error');
+        setBackendErrorMsg(
+          err instanceof Error ? err.message : 'Unable to reach gateway credential service.'
+        );
+      }
     } finally {
       setLoadingCreds(false);
     }
@@ -103,11 +128,22 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
     const input = credInputs[slotKey];
     const clientId = input.clientId.trim();
     const clientSecret = input.clientSecret.trim();
+    const hasExistingSavedSecret = Boolean(
+      credStatus?.[slotKey]?.configured && credStatus[slotKey]?.source === 'portal'
+    );
 
     if (!clientId) {
       notify(
         'App ID required',
         `Please enter the ${gateway === 'cashfree' ? 'App ID (x-client-id)' : 'Key ID / App ID'} first.`,
+        'error'
+      );
+      return;
+    }
+    if (!clientSecret && !hasExistingSavedSecret) {
+      notify(
+        'Secret Key required',
+        'Please enter the Secret Key (x-secret-key) alongside your App ID.',
         'error'
       );
       return;
@@ -121,13 +157,15 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
         clientId,
         ...(clientSecret ? { clientSecret } : {}),
       });
+      setBackendState('ready');
+      setBackendErrorMsg('');
       setCredStatus((prev) =>
         prev
           ? { ...prev, [slotKey]: updated }
           : {
-              razorpay: updated,
-              cashfree_sandbox: updated,
-              cashfree_live: updated,
+              razorpay: makeEmptySlotStatus('razorpay'),
+              cashfree_sandbox: makeEmptySlotStatus('cashfree_sandbox'),
+              cashfree_live: makeEmptySlotStatus('cashfree_live'),
               [slotKey]: updated,
             }
       );
@@ -141,6 +179,10 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
         'success'
       );
     } catch (err) {
+      if (isGatewayFunctionUnavailableError(err)) {
+        setBackendState('undeployed');
+        setBackendErrorMsg(err instanceof Error ? err.message : '');
+      }
       notify(
         'Unable to save credentials',
         err instanceof Error ? err.message : 'Please check your App ID and Secret Key.',
@@ -160,6 +202,23 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
     const clientId = input.clientId.trim();
     const clientSecret = input.clientSecret.trim();
 
+    if ((clientId && !clientSecret && !credStatus?.[slotKey]?.configured) || (!clientId && clientSecret && !credStatus?.[slotKey]?.configured)) {
+      const msg = 'Please enter both App ID (x-client-id) and Secret Key (x-secret-key) to test.';
+      setLiveTestResults((prev) => ({
+        ...prev,
+        [slotKey]: {
+          ok: false,
+          gateway,
+          mode,
+          slotKey,
+          message: msg,
+          testedAt: new Date().toISOString(),
+        },
+      }));
+      notify('Credentials incomplete', msg, 'error');
+      return;
+    }
+
     setTestingSlot(slotKey);
     try {
       const result = await testPaymentGatewayConnection({
@@ -168,6 +227,8 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
         ...(clientId ? { clientId } : {}),
         ...(clientSecret ? { clientSecret } : {}),
       });
+      setBackendState('ready');
+      setBackendErrorMsg('');
       setLiveTestResults((prev) => ({ ...prev, [slotKey]: result }));
       if (result.ok) {
         notify('Connection verified', result.message, 'success');
@@ -176,6 +237,10 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
       }
       await loadCredentialStatus();
     } catch (err) {
+      if (isGatewayFunctionUnavailableError(err)) {
+        setBackendState('undeployed');
+        setBackendErrorMsg(err instanceof Error ? err.message : '');
+      }
       const message =
         err instanceof Error ? err.message : 'Unable to connect to payment gateway.';
       const failedResult: GatewayConnectionTestResult = {
@@ -198,41 +263,7 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
     if (!userRecord) return;
     setSaving(true);
     try {
-      // Save any typed unsaved credentials first so nothing entered in the form is lost
-      const slotDefs: Array<{
-        slotKey: GatewayCredSlotKey;
-        gateway: 'razorpay' | 'cashfree';
-        mode: 'sandbox' | 'live';
-      }> = [
-        { slotKey: 'razorpay', gateway: 'razorpay', mode: 'live' },
-        {
-          slotKey: draft.cashfree.mode === 'live' ? 'cashfree_live' : 'cashfree_sandbox',
-          gateway: 'cashfree',
-          mode: draft.cashfree.mode === 'live' ? 'live' : 'sandbox',
-        },
-      ];
-
-      for (const s of slotDefs) {
-        const entry = credInputs[s.slotKey];
-        if (entry.clientId.trim() || entry.clientSecret.trim()) {
-          if (!entry.clientId.trim()) {
-            throw new Error(
-              `Please enter the App ID alongside the Secret Key for ${s.gateway === 'cashfree' ? `Cashfree (${s.mode})` : 'Razorpay'}.`
-            );
-          }
-          await savePaymentGatewayCredentials({
-            gateway: s.gateway,
-            mode: s.mode,
-            clientId: entry.clientId.trim(),
-            ...(entry.clientSecret.trim() ? { clientSecret: entry.clientSecret.trim() } : {}),
-          });
-          setCredInputs((prev) => ({
-            ...prev,
-            [s.slotKey]: { clientId: '', clientSecret: '', showSecret: false },
-          }));
-        }
-      }
-
+      // 1. Always save gateway enablement and Sandbox/Live mode to Firestore first
       const normalizedDraft = {
         ...draft,
         easebuzz: { ...draft.easebuzz, enabled: false },
@@ -246,17 +277,79 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
         { uid: userRecord.uid, email: userRecord.email, role: userRecord.role }
       );
       await refreshSettings();
+
+      // 2. Also persist any unsaved App ID / Secret Key inputs if entered
+      const slotDefs: Array<{
+        slotKey: GatewayCredSlotKey;
+        gateway: 'razorpay' | 'cashfree';
+        mode: 'sandbox' | 'live';
+      }> = [
+        { slotKey: 'razorpay', gateway: 'razorpay', mode: 'live' },
+        {
+          slotKey: draft.cashfree.mode === 'live' ? 'cashfree_live' : 'cashfree_sandbox',
+          gateway: 'cashfree',
+          mode: draft.cashfree.mode === 'live' ? 'live' : 'sandbox',
+        },
+      ];
+
+      let credentialError: Error | null = null;
+      for (const s of slotDefs) {
+        const entry = credInputs[s.slotKey];
+        if (entry.clientId.trim() || entry.clientSecret.trim()) {
+          if (!entry.clientId.trim()) {
+            credentialError = new Error(
+              `Please enter the App ID alongside the Secret Key for ${s.gateway === 'cashfree' ? `Cashfree (${s.mode})` : 'Razorpay'}.`
+            );
+            break;
+          }
+          try {
+            await savePaymentGatewayCredentials({
+              gateway: s.gateway,
+              mode: s.mode,
+              clientId: entry.clientId.trim(),
+              ...(entry.clientSecret.trim() ? { clientSecret: entry.clientSecret.trim() } : {}),
+            });
+            setBackendState('ready');
+            setBackendErrorMsg('');
+            setCredInputs((prev) => ({
+              ...prev,
+              [s.slotKey]: { clientId: '', clientSecret: '', showSecret: false },
+            }));
+          } catch (credErr) {
+            if (isGatewayFunctionUnavailableError(credErr)) {
+              setBackendState('undeployed');
+              setBackendErrorMsg(credErr instanceof Error ? credErr.message : '');
+            }
+            credentialError =
+              credErr instanceof Error
+                ? credErr
+                : new Error('Unable to store gateway secret keys.');
+            break;
+          }
+        }
+      }
+
       await loadCredentialStatus();
+
       const enabled = ['razorpay', 'cashfree'].filter(
         (id) => normalizedDraft[id as PaymentGatewayId].enabled
       );
-      notify(
-        'Payment gateway settings updated',
-        enabled.length
-          ? `Enabled checkout providers: ${enabled.join(', ')}.`
-          : 'All supported online payment gateways are disabled.',
-        'success'
-      );
+
+      if (credentialError) {
+        notify(
+          'Gateway toggles saved — keys pending backend',
+          `${enabled.length ? `Enabled: ${enabled.join(', ')}. ` : ''}${credentialError.message}`,
+          'info'
+        );
+      } else {
+        notify(
+          'Payment gateway settings updated',
+          enabled.length
+            ? `Enabled checkout providers: ${enabled.join(', ')}.`
+            : 'All supported online payment gateways are disabled.',
+          'success'
+        );
+      }
     } catch (err) {
       notify(
         'Failed to save gateways',
@@ -463,6 +556,36 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {backendState === 'undeployed' && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold">Cloud Functions deployment required for Save Keys &amp; Test Connection</div>
+                <div className="leading-relaxed text-amber-900">
+                  Gateway toggles (Enabled / Disabled / Environment) save directly to Firestore, while storing App IDs &amp; Secret Keys and running live API tests requires deploying your updated Firebase Cloud Functions (<code className="px-1 py-0.5 rounded bg-amber-100 font-mono text-[11px]">firebase deploy --only functions</code>).
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadCredentialStatus()}
+              disabled={loadingCreds}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-950 text-xs font-semibold shrink-0 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingCreds ? 'animate-spin' : ''}`} />
+              <span>{loadingCreds ? 'Checking...' : 'Check Status'}</span>
+            </button>
+          </div>
+        )}
+
+        {backendState === 'error' && backendErrorMsg && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2 text-xs text-rose-900">
+            <XCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{backendErrorMsg}</span>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
