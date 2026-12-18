@@ -288,7 +288,11 @@ export function getTargetBoundsPct(
   if (target.kind === 'logo') {
     if (!side.logoDataUrl) return null;
     const wPct = mmToTrimWidthPct(side.logoWidthMm || 14, orientation);
-    return { target, xPct: side.logoX, yPct: side.logoY, wPct, hPct: wPct * 0.65 };
+    const hPct =
+      side.logoHeightMm && side.logoHeightMm > 0
+        ? mmToTrimHeightPct(side.logoHeightMm, orientation)
+        : wPct * 0.65;
+    return { target, xPct: side.logoX, yPct: side.logoY, wPct, hPct };
   }
   if (target.kind === 'avatar') {
     if (!side.showAvatar) return null;
@@ -523,6 +527,150 @@ export function alignTargetsOnSide(
   return nextSide;
 }
 
+export function getTargetPositionPct(
+  side: CardSideDesign,
+  target: SelectableCardTarget
+): { xPct: number; yPct: number } | null {
+  if (target.kind === 'text') {
+    const el = side.elements.find((e) => e.id === target.id);
+    return el ? { xPct: el.xPct, yPct: el.yPct } : null;
+  }
+  if (target.kind === 'shape') {
+    const s = (side.shapes || []).find((shp) => shp.id === target.id);
+    return s ? { xPct: s.xPct, yPct: s.yPct } : null;
+  }
+  if (target.kind === 'logo') {
+    return side.logoDataUrl ? { xPct: side.logoX, yPct: side.logoY } : null;
+  }
+  if (target.kind === 'avatar') {
+    return side.showAvatar ? { xPct: side.avatarX, yPct: side.avatarY } : null;
+  }
+  if (target.kind === 'qr') {
+    return side.showQrSlot ? { xPct: side.qrSlotX, yPct: side.qrSlotY } : null;
+  }
+  if (target.kind === 'nfc') {
+    return side.showNfcIcon ? { xPct: side.nfcX ?? 88, yPct: side.nfcY ?? 10 } : null;
+  }
+  return null;
+}
+
+export function applyTargetPositionsOnSide(
+  side: CardSideDesign,
+  updates: Array<{ target: SelectableCardTarget; xPct: number; yPct: number }>
+): CardSideDesign {
+  if (updates.length === 0) return side;
+  const hasMediaClip = Boolean(resolveSideMediaClipCircle(side));
+  const clampStd = (v: number) => Number(Math.max(0, Math.min(92, v)).toFixed(2));
+  const clampMedia = (v: number) =>
+    hasMediaClip ? Number(Math.max(-35, Math.min(95, v)).toFixed(2)) : Number(Math.max(2, Math.min(88, v)).toFixed(2));
+  const clampShape = (v: number) => Number(Math.max(-25, Math.min(95, v)).toFixed(2));
+
+  let nextSide: CardSideDesign = {
+    ...side,
+    elements: [...side.elements],
+    shapes: [...(side.shapes || [])],
+  };
+
+  for (const upd of updates) {
+    const t = upd.target;
+    if (t.kind === 'text') {
+      const x = clampStd(upd.xPct);
+      const y = clampStd(upd.yPct);
+      nextSide.elements = nextSide.elements.map((el) => (el.id === t.id ? { ...el, xPct: x, yPct: y } : el));
+    } else if (t.kind === 'shape') {
+      const x = clampShape(upd.xPct);
+      const y = clampShape(upd.yPct);
+      nextSide.shapes = (nextSide.shapes || []).map((s) => (s.id === t.id ? { ...s, xPct: x, yPct: y } : s));
+    } else if (t.kind === 'logo') {
+      nextSide = { ...nextSide, logoX: clampMedia(upd.xPct), logoY: clampMedia(upd.yPct) };
+    } else if (t.kind === 'avatar') {
+      nextSide = { ...nextSide, avatarX: clampMedia(upd.xPct), avatarY: clampMedia(upd.yPct) };
+    } else if (t.kind === 'qr') {
+      nextSide = { ...nextSide, qrSlotX: clampStd(upd.xPct), qrSlotY: clampStd(upd.yPct) };
+    } else if (t.kind === 'nfc') {
+      nextSide = {
+        ...nextSide,
+        nfcX: Number(Math.max(2, Math.min(95, upd.xPct)).toFixed(2)),
+        nfcY: Number(Math.max(2, Math.min(95, upd.yPct)).toFixed(2)),
+      };
+    }
+  }
+
+  return nextSide;
+}
+
+/**
+ * Centers the entire selected group as a unit on the card horizontally or vertically
+ * while preserving each member's relative spacing.
+ */
+export function centerGroupOnSide(
+  side: CardSideDesign,
+  targets: SelectableCardTarget[],
+  axis: 'horizontal' | 'vertical',
+  orientation: 'landscape' | 'vertical'
+): CardSideDesign {
+  const boundsList = targets
+    .map((t) => getTargetBoundsPct(side, t, orientation))
+    .filter((b): b is TargetBoundsPct => b !== null);
+  if (boundsList.length === 0) return side;
+
+  const minX = Math.min(...boundsList.map((b) => b.xPct));
+  const maxX = Math.max(...boundsList.map((b) => b.xPct + b.wPct));
+  const minY = Math.min(...boundsList.map((b) => b.yPct));
+  const maxY = Math.max(...boundsList.map((b) => b.yPct + b.hPct));
+
+  const dx = axis === 'horizontal' ? 50 - (minX + maxX) / 2 : 0;
+  const dy = axis === 'vertical' ? 50 - (minY + maxY) / 2 : 0;
+
+  return nudgeTargetsOnSide(side, targets, Number(dx.toFixed(2)), Number(dy.toFixed(2)));
+}
+
+/**
+ * Evenly distributes 3 or more selected elements between the outermost selected bounds
+ * along the chosen axis.
+ */
+export function distributeTargetsOnSide(
+  side: CardSideDesign,
+  targets: SelectableCardTarget[],
+  axis: 'horizontal' | 'vertical',
+  orientation: 'landscape' | 'vertical'
+): CardSideDesign {
+  const boundsList = targets
+    .map((t) => getTargetBoundsPct(side, t, orientation))
+    .filter((b): b is TargetBoundsPct => b !== null);
+  if (boundsList.length < 3) return side;
+
+  const sorted = [...boundsList].sort((a, b) =>
+    axis === 'horizontal' ? a.xPct - b.xPct : a.yPct - b.yPct
+  );
+
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  const updates: Array<{ target: SelectableCardTarget; xPct: number; yPct: number }> = [];
+
+  if (axis === 'horizontal') {
+    const totalSpan = last.xPct + last.wPct - first.xPct;
+    const sumWidths = sorted.reduce((acc, b) => acc + b.wPct, 0);
+    const gap = (totalSpan - sumWidths) / (sorted.length - 1);
+    let cursorX = first.xPct;
+    for (const b of sorted) {
+      updates.push({ target: b.target, xPct: cursorX, yPct: b.yPct });
+      cursorX += b.wPct + gap;
+    }
+  } else {
+    const totalSpan = last.yPct + last.hPct - first.yPct;
+    const sumHeights = sorted.reduce((acc, b) => acc + b.hPct, 0);
+    const gap = (totalSpan - sumHeights) / (sorted.length - 1);
+    let cursorY = first.yPct;
+    for (const b of sorted) {
+      updates.push({ target: b.target, xPct: b.xPct, yPct: cursorY });
+      cursorY += b.hPct + gap;
+    }
+  }
+
+  return applyTargetPositionsOnSide(side, updates);
+}
+
 /**
  * Nudges selected targets by `dxPct` / `dyPct` (for keyboard Arrow / Ctrl+Arrow controls).
  */
@@ -595,6 +743,7 @@ export type CardElementSnapshot =
       logoX: number;
       logoY: number;
       logoWidthMm: number;
+      logoHeightMm?: number;
     }
   | {
       kind: 'qr';
@@ -665,6 +814,7 @@ export function extractElementSnapshot(
       logoX: side.logoX,
       logoY: side.logoY,
       logoWidthMm: side.logoWidthMm,
+      logoHeightMm: side.logoHeightMm,
     };
   }
   if (target.kind === 'qr') {
@@ -740,6 +890,7 @@ export function applyElementSnapshot(
       logoX: snapshot.logoX,
       logoY: snapshot.logoY,
       logoWidthMm: snapshot.logoWidthMm,
+      logoHeightMm: snapshot.logoHeightMm,
     };
   }
   if (snapshot.kind === 'qr') {
@@ -845,4 +996,420 @@ export function resetSingleElementOnSide(params: {
     changed: true,
   };
 }
+
+/**
+ * Ensures text boxes, QR slots, avatars, and logos stay within card trim bounds
+ * and never overlap side-by-side QR codes.
+ */
+export function normalizeSideElementLayout(
+  side: CardSideDesign,
+  orientation: 'landscape' | 'vertical' = 'landscape'
+): CardSideDesign {
+  const cloned = JSON.parse(JSON.stringify(side)) as CardSideDesign;
+  const hasMediaClip = Boolean(resolveSideMediaClipCircle(cloned));
+
+  let qrSlotX = cloned.qrSlotX ?? 68;
+  let qrSlotY = cloned.qrSlotY ?? 22;
+  const qrSizeMm = cloned.qrSizeMm || 17;
+  const qrWPct = mmToTrimWidthPct(qrSizeMm, orientation);
+  const qrHPct = mmToTrimHeightPct(qrSizeMm, orientation);
+
+  if (cloned.showQrSlot && !hasMediaClip) {
+    if (qrSlotX + qrWPct > 96) {
+      qrSlotX = Number(Math.max(4, 96 - qrWPct).toFixed(2));
+    }
+    if (qrSlotY + qrHPct > 96) {
+      qrSlotY = Number(Math.max(4, 96 - qrHPct).toFixed(2));
+    }
+  }
+
+  let avatarX = cloned.avatarX ?? 8;
+  let avatarY = cloned.avatarY ?? 12;
+  const avatarSizeMm = cloned.avatarSizeMm || 15;
+  if (cloned.showAvatar && !hasMediaClip) {
+    const avW = mmToTrimWidthPct(avatarSizeMm, orientation);
+    const avH = mmToTrimHeightPct(avatarSizeMm, orientation);
+    if (avatarX + avW > 96) avatarX = Number(Math.max(4, 96 - avW).toFixed(2));
+    if (avatarY + avH > 96) avatarY = Number(Math.max(4, 96 - avH).toFixed(2));
+  }
+
+  let logoX = cloned.logoX ?? 8;
+  let logoY = cloned.logoY ?? 12;
+  const logoWidthMm = cloned.logoWidthMm || 14;
+  if (cloned.logoDataUrl && !hasMediaClip) {
+    const lgW = mmToTrimWidthPct(logoWidthMm, orientation);
+    if (logoX + lgW > 96) logoX = Number(Math.max(4, 96 - lgW).toFixed(2));
+    if (logoY > 88) logoY = 82;
+  }
+
+  const normalizedElements = (cloned.elements || []).map((el) => {
+    const xPct = Number(Math.max(2, Math.min(92, el.xPct ?? 8)).toFixed(2));
+    const yPct = Number(Math.max(2, Math.min(93, el.yPct ?? 12)).toFixed(2));
+    let maxW = Math.max(18, Math.min(el.maxWidthPct || 82, 94 - xPct));
+
+    if (
+      cloned.showQrSlot &&
+      !hasMediaClip &&
+      xPct < qrSlotX - 6 &&
+      yPct + 10 > qrSlotY &&
+      yPct < qrSlotY + qrHPct + 4
+    ) {
+      maxW = Math.max(24, Math.min(maxW, Number((qrSlotX - xPct - 3).toFixed(1))));
+    }
+
+    return {
+      ...el,
+      xPct,
+      yPct,
+      maxWidthPct: Number(maxW.toFixed(1)),
+    };
+  });
+
+  return {
+    ...cloned,
+    qrSlotX,
+    qrSlotY,
+    avatarX,
+    avatarY,
+    logoX,
+    logoY,
+    elements: normalizedElements,
+  };
+}
+
+/**
+ * Reflows a card side cleanly when switching between Landscape (85.6 x 54 mm)
+ * and Vertical (54 x 85.6 mm) formats, preserving visual hierarchy and preventing
+ * edge clipping or element collisions.
+ */
+export function adaptSideForOrientation(
+  side: CardSideDesign,
+  targetOrientation: 'landscape' | 'vertical',
+  sourceOrientation?: 'landscape' | 'vertical'
+): CardSideDesign {
+  if (sourceOrientation && sourceOrientation === targetOrientation) {
+    return normalizeSideElementLayout(side, targetOrientation);
+  }
+  const cloned = JSON.parse(JSON.stringify(side)) as CardSideDesign;
+  if (resolveSideMediaClipCircle(cloned)) {
+    return cloned;
+  }
+
+  const shapes = (cloned.shapes || []).map((s) => ({ ...s }));
+  const elements = (cloned.elements || []).map((e) => ({ ...e }));
+
+  if (targetOrientation === 'vertical') {
+    // Check if dual horizontal split layout (e.g. gold-obsidian-split back: dark left + gold right)
+    const halfPanel = shapes.find(
+      (s) =>
+        s.kind === 'rect' &&
+        s.xPct >= 38 &&
+        s.xPct <= 58 &&
+        s.widthPct >= 40 &&
+        s.heightPct >= 75
+    );
+    const verticalSep = shapes.find(
+      (s) => s.kind === 'line' && s.widthPct <= 4 && s.heightPct >= 65
+    );
+
+    if (halfPanel) {
+      const nextShapes: CardShapeElement[] = [
+        { ...halfPanel, xPct: 0, yPct: 44, widthPct: 100, heightPct: 56 },
+      ];
+      if (verticalSep) {
+        nextShapes.push({
+          ...verticalSep,
+          xPct: 8,
+          yPct: 42.3,
+          widthPct: 84,
+          heightPct: 1.0,
+        });
+      }
+
+      const topPanelEls = elements.filter((e) => e.xPct < 42);
+      const bottomPanelEls = elements.filter((e) => e.xPct >= 42);
+      const innerRule = shapes.find(
+        (s) => s.id !== verticalSep?.id && s.kind === 'line' && s.xPct >= 42
+      );
+
+      const qrSizeMm = Math.min(18, cloned.qrSizeMm || 18);
+      const qrWPct = mmToTrimWidthPct(qrSizeMm, 'vertical');
+      const qrSlotX = Number(((100 - qrWPct) / 2).toFixed(2));
+      const qrSlotY = topPanelEls.length > 0 ? 17 : 12;
+
+      const reflowedTop = topPanelEls
+        .sort((a, b) => a.yPct - b.yPct)
+        .map((el, idx) => ({
+          ...el,
+          xPct: 8,
+          yPct: Number((6.5 + idx * 5.2).toFixed(1)),
+          maxWidthPct: 84,
+          align: 'center' as const,
+        }));
+
+      const hasAvatar = Boolean(cloned.showAvatar);
+      const avatarSizeMm = Math.min(13, cloned.avatarSizeMm || 13);
+      const avWPct = mmToTrimWidthPct(avatarSizeMm, 'vertical');
+      const avatarX = Number(((100 - avWPct) / 2).toFixed(2));
+      const avatarY = 46.5;
+
+      const sortedBottom = [...bottomPanelEls].sort((a, b) => a.yPct - b.yPct);
+      const startY = hasAvatar ? 63.5 : 49;
+      const availH = 92 - startY;
+      const step = Math.max(6.2, Math.min(10, availH / Math.max(1, sortedBottom.length + (innerRule ? 0.6 : 0))));
+
+      let ruleInsertedY: number | null = null;
+      const reflowedBottom = sortedBottom.map((el, idx) => {
+        const isLastWebsite = idx === sortedBottom.length - 1 && innerRule;
+        const y = Number(
+          Math.min(91, startY + idx * step + (isLastWebsite ? step * 0.45 : 0)).toFixed(1)
+        );
+        if (isLastWebsite) {
+          ruleInsertedY = Number(Math.max(startY + 2, y - 3.6).toFixed(1));
+        }
+        return {
+          ...el,
+          xPct: 8,
+          yPct: y,
+          maxWidthPct: 84,
+          align: 'center' as const,
+        };
+      });
+
+      if (innerRule) {
+        nextShapes.push({
+          ...innerRule,
+          xPct: 22,
+          yPct: ruleInsertedY ?? 81,
+          widthPct: 56,
+          heightPct: 1.0,
+        });
+      }
+
+      return normalizeSideElementLayout(
+        {
+          ...cloned,
+          shapes: nextShapes,
+          qrSizeMm,
+          qrSlotX,
+          qrSlotY,
+          avatarSizeMm,
+          avatarX,
+          avatarY,
+          logoX: 8,
+          logoY: 6,
+          logoWidthMm: Math.min(11, cloned.logoWidthMm || 10),
+          nfcX: Math.min(84, cloned.nfcX ?? 84),
+          nfcY: 5.5,
+          elements: [...reflowedTop, ...reflowedBottom],
+        },
+        'vertical'
+      );
+    }
+
+    // Determine dominant alignment on source side
+    const centerCount = elements.filter((e) => e.align === 'center').length;
+    const rightCount = elements.filter((e) => e.align === 'right').length;
+    const dominantAlign: 'left' | 'center' | 'right' =
+      centerCount > elements.length / 2
+        ? 'center'
+        : rightCount > elements.length / 2
+          ? 'right'
+          : 'left';
+
+    let topUsedY = 8;
+    const nextShapes: CardShapeElement[] = shapes.map((s) => {
+      // Top or bottom full-width band
+      if (s.widthPct >= 75 && s.heightPct <= 36) {
+        const nextH = Number(Math.max(1.2, Math.min(26, s.heightPct * 0.65)).toFixed(2));
+        if (s.yPct <= 14) {
+          topUsedY = Math.max(topUsedY, s.yPct + nextH + 4);
+          return { ...s, heightPct: nextH };
+        }
+        if (s.yPct >= 70) {
+          const nextY = Number(Math.min(98 - nextH, Math.max(82, s.yPct)).toFixed(2));
+          return { ...s, yPct: nextY, heightPct: nextH };
+        }
+        return { ...s, heightPct: nextH };
+      }
+      // Left vertical accent/sidebar converted cleanly to top bar
+      if (s.xPct <= 5 && s.heightPct >= 75 && s.widthPct <= 30) {
+        const nextH = s.widthPct <= 12 ? 5 : 22;
+        topUsedY = Math.max(topUsedY, nextH + 4);
+        return { ...s, xPct: 0, yPct: 0, widthPct: 100, heightPct: nextH };
+      }
+      // Decorative left pearl circle (slate-wave-minimal) shifted to top arc
+      if (s.kind === 'circle' && s.xPct < 0 && s.heightPct > 90) {
+        topUsedY = Math.max(topUsedY, 26);
+        return { ...s, xPct: -12, yPct: -26, widthPct: 124, heightPct: 50 };
+      }
+      // Card-in-card container
+      if (s.widthPct >= 70 && s.heightPct >= 65) {
+        return { ...s, xPct: 6, yPct: 6, widthPct: 88, heightPct: 88 };
+      }
+      // Accent lines / pills
+      if (s.heightPct <= 14 && s.widthPct < 75) {
+        const nextW = Number(Math.min(80, Math.max(28, s.widthPct)).toFixed(1));
+        const nextX =
+          dominantAlign === 'center'
+            ? Number(((100 - nextW) / 2).toFixed(1))
+            : dominantAlign === 'right'
+              ? Number((92 - nextW).toFixed(1))
+              : 8;
+        return { ...s, xPct: nextX, widthPct: nextW };
+      }
+      return s;
+    });
+
+    const hasLogo = Boolean(cloned.logoDataUrl);
+    const logoWidthMm = Math.min(14, cloned.logoWidthMm || 12);
+    const lgWPct = mmToTrimWidthPct(logoWidthMm, 'vertical');
+    const lgHPct = cloned.logoHeightMm
+      ? mmToTrimHeightPct(cloned.logoHeightMm, 'vertical')
+      : lgWPct * 0.65;
+    const isCenteredLogo = (cloned.logoX ?? 8) >= 30 && (cloned.logoX ?? 8) <= 55;
+    const logoX = isCenteredLogo ? Number(((100 - lgWPct) / 2).toFixed(2)) : 8;
+    const logoY = Number(Math.max(5.5, topUsedY > 14 ? 5.5 : topUsedY).toFixed(2));
+    if (hasLogo) {
+      topUsedY = Math.max(topUsedY, logoY + lgHPct + 5);
+    }
+
+    const hasAvatar = Boolean(cloned.showAvatar);
+    const avatarSizeMm = Math.min(16, cloned.avatarSizeMm || 14);
+    const avWPct = mmToTrimWidthPct(avatarSizeMm, 'vertical');
+    const avHPct = mmToTrimHeightPct(avatarSizeMm, 'vertical');
+    const avatarX = Number(((100 - avWPct) / 2).toFixed(2));
+    let avatarY = Number(Math.max(topUsedY, 13).toFixed(2));
+    if (hasAvatar && !cloned.showQrSlot) {
+      topUsedY = Math.max(topUsedY, avatarY + avHPct + 5);
+    }
+
+    const hasQr = Boolean(cloned.showQrSlot);
+    const qrSizeMm = Math.min(19, cloned.qrSizeMm || 19);
+    const qrWPct = mmToTrimWidthPct(qrSizeMm, 'vertical');
+    const qrHPct = mmToTrimHeightPct(qrSizeMm, 'vertical');
+    const qrSlotX = Number(((100 - qrWPct) / 2).toFixed(2));
+    const qrAtBottom = (cloned.qrSlotY ?? 22) >= 44;
+    const qrSlotY = hasQr
+      ? qrAtBottom
+        ? Number(Math.min(72, 92 - qrHPct).toFixed(2))
+        : Number(Math.max(topUsedY, 15).toFixed(2))
+      : cloned.qrSlotY;
+
+    if (hasQr && !qrAtBottom) {
+      topUsedY = Math.max(topUsedY, qrSlotY + qrHPct + 6);
+    }
+    if (hasAvatar && hasQr) {
+      avatarY = qrAtBottom ? Number(Math.max(topUsedY, 12).toFixed(2)) : Number((qrSlotY + qrHPct + 4).toFixed(2));
+      topUsedY = Math.max(topUsedY, avatarY + avHPct + 4);
+    }
+
+    // Separate top header text (inside top band) vs main body elements
+    const headerEls = elements.filter((e) => e.yPct <= 11 && nextShapes.some((s) => s.yPct === 0 && s.heightPct >= 10 && s.heightPct <= 26));
+    const headerIds = new Set(headerEls.map((e) => e.id));
+    const bodyEls = elements.filter((e) => !headerIds.has(e.id)).sort((a, b) => a.yPct - b.yPct || a.xPct - b.xPct);
+
+    const bodyStartY = Math.max(topUsedY, 18);
+    const bodyBottomLimit = hasQr && qrAtBottom ? qrSlotY - 5 : 91;
+    const step = Math.max(
+      7.2,
+      Math.min(11.5, (bodyBottomLimit - bodyStartY) / Math.max(1, bodyEls.length))
+    );
+
+    const reflowedHeaders = headerEls.map((e) => ({
+      ...e,
+      xPct: hasLogo && logoY <= 12 ? 32 : 8,
+      yPct: 4.8,
+      maxWidthPct: hasLogo && logoY <= 12 ? 54 : 74,
+    }));
+
+    const reflowedBody = bodyEls.map((e, idx) => {
+      const y = Number(Math.min(bodyBottomLimit - 4, bodyStartY + idx * step).toFixed(1));
+      const useAlign = e.align || dominantAlign;
+      return {
+        ...e,
+        xPct: 8,
+        yPct: y,
+        maxWidthPct: 84,
+        align: useAlign,
+      };
+    });
+
+    // Place small horizontal accent rules cleanly right above the first body item if one exists
+    const finalShapes = nextShapes.map((s) => {
+      if (s.kind === 'line' && s.widthPct < 75 && reflowedBody.length > 0) {
+        return {
+          ...s,
+          yPct: Number(Math.max(8, reflowedBody[0].yPct - 3.5).toFixed(1)),
+        };
+      }
+      return s;
+    });
+
+    return normalizeSideElementLayout(
+      {
+        ...cloned,
+        shapes: finalShapes,
+        logoX,
+        logoY,
+        logoWidthMm,
+        avatarX,
+        avatarY,
+        avatarSizeMm,
+        qrSlotX,
+        qrSlotY,
+        qrSizeMm,
+        nfcX: Math.min(84, cloned.nfcX ?? 84),
+        nfcY: 5,
+        elements: [...reflowedHeaders, ...reflowedBody],
+      },
+      'vertical'
+    );
+  }
+
+  // Converting Vertical -> Landscape (85.6 x 54 mm)
+  const hasQr = Boolean(cloned.showQrSlot);
+  const qrSizeMm = Math.min(22, Math.max(18, cloned.qrSizeMm || 21));
+  const qrSlotX = 68;
+  const qrSlotY = 22;
+  const sortedEls = [...elements].sort((a, b) => a.yPct - b.yPct);
+  const startY = cloned.logoDataUrl ? 34 : 20;
+  const step = Math.max(11, Math.min(16, (86 - startY) / Math.max(1, sortedEls.length)));
+
+  const reflowedLandscapeEls = sortedEls.map((e, idx) => ({
+    ...e,
+    xPct: 8,
+    yPct: Number(Math.min(84, startY + idx * step).toFixed(1)),
+    maxWidthPct: hasQr ? 54 : 82,
+    align: 'left' as const,
+  }));
+
+  const reflowedLandscapeShapes = shapes.map((s) => {
+    if (s.widthPct >= 75 && s.heightPct <= 30) {
+      const nextH = Number(Math.min(24, s.heightPct / 0.65).toFixed(2));
+      const nextY = s.yPct >= 70 ? Number(Math.max(76, 100 - nextH).toFixed(2)) : s.yPct;
+      return { ...s, yPct: nextY, heightPct: nextH };
+    }
+    return s;
+  });
+
+  return normalizeSideElementLayout(
+    {
+      ...cloned,
+      shapes: reflowedLandscapeShapes,
+      logoX: 8,
+      logoY: 12,
+      avatarX: hasQr ? 40 : 68,
+      avatarY: 16,
+      qrSlotX,
+      qrSlotY,
+      qrSizeMm,
+      nfcX: 88,
+      nfcY: 10,
+      elements: reflowedLandscapeEls,
+    },
+    'landscape'
+  );
+}
+
 

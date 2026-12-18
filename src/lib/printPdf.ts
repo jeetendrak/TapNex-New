@@ -229,7 +229,10 @@ async function renderCardSideToCanvas(params: {
       const lx = bleedPx + (params.side.logoX / 100) * trimPxW;
       const ly = bleedPx + (params.side.logoY / 100) * trimPxH;
       const lw = mmToPx300Dpi(params.side.logoWidthMm || 14);
-      const lh = (logoImg.height / Math.max(1, logoImg.width)) * lw;
+      const lh =
+        params.side.logoHeightMm && params.side.logoHeightMm > 0
+          ? mmToPx300Dpi(params.side.logoHeightMm)
+          : (logoImg.height / Math.max(1, logoImg.width)) * lw;
       ctx.drawImage(logoImg, lx, ly, lw, lh);
     }
   }

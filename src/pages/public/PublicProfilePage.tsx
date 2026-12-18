@@ -328,7 +328,7 @@ export const PublicProfilePage: React.FC = () => {
             )}
             {info.shortBio && (
               <div
-                className="mt-3 text-sm text-slate-600 leading-relaxed max-w-md w-full [&_p]:my-1"
+                className="mt-4 w-full text-left text-justify text-sm text-slate-600 leading-relaxed [&_p]:my-1.5 [&_p]:text-justify [&_div]:text-justify"
                 dangerouslySetInnerHTML={{ __html: sanitizeRichBioHtml(info.shortBio) }}
               />
             )}

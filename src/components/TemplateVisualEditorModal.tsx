@@ -24,6 +24,7 @@ import { CardCanvasPreview, type CardCanvasTarget } from './CardCanvasPreview';
 import { ColorPaletteField } from './ColorPaletteField';
 import {
   alignTargetsOnSide,
+  applyTargetPositionsOnSide,
   computeSnapAndGuidelines,
   isSameTarget,
   type AlignAction,
@@ -247,7 +248,11 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
         maxChars: 130_000,
         preserveAlpha: true,
       });
-      setCurrentSide({ ...currentSide, logoDataUrl: compressed });
+      setCurrentSide({
+        ...currentSide,
+        logoDataUrl: compressed,
+        logoHeightMm: undefined,
+      });
       setSelectedTarget({ kind: 'logo' });
     } catch {
       setErrorMsg('Failed to process logo image.');
@@ -398,6 +403,8 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
                   else if (t?.kind === 'logo' || t?.kind === 'avatar' || t?.kind === 'qr' || t?.kind === 'nfc') setInspectorTab('media');
                 }}
                 onMoveItem={handleMoveItem}
+                onMoveGroup={(updates) => setCurrentSide(applyTargetPositionsOnSide(currentSide, updates))}
+                onResizeLogo={(patch) => setCurrentSide({ ...currentSide, ...patch })}
                 onDragEnd={() => setGuidelines({ vertical: [], horizontal: [] })}
                 guidelines={guidelines}
                 editingTextId={editingTextId}
@@ -871,18 +878,49 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
                     )}
                   </div>
                   {currentSide.logoDataUrl && (
-                    <div>
-                      <label className="block text-[11px] text-slate-600">
-                        Logo Width: {currentSide.logoWidthMm || 14} mm (drag logo directly on card to reposition)
-                      </label>
-                      <input
-                        type="range"
-                        min={8}
-                        max={54}
-                        value={currentSide.logoWidthMm || 14}
-                        onChange={(e) => setCurrentSide({ ...currentSide, logoWidthMm: Number(e.target.value) })}
-                        className="w-full"
-                      />
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] text-slate-600">
+                            Width: {currentSide.logoWidthMm || 14} mm
+                          </label>
+                          <input
+                            type="range"
+                            min={4}
+                            max={85}
+                            step={0.5}
+                            value={currentSide.logoWidthMm || 14}
+                            onChange={(e) => setCurrentSide({ ...currentSide, logoWidthMm: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-600">
+                            Height: {currentSide.logoHeightMm ? `${currentSide.logoHeightMm} mm` : 'Auto'}
+                          </label>
+                          <input
+                            type="range"
+                            min={4}
+                            max={85}
+                            step={0.5}
+                            value={currentSide.logoHeightMm || Math.round((currentSide.logoWidthMm || 14) * 0.65)}
+                            onChange={(e) => setCurrentSide({ ...currentSide, logoHeightMm: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-500">
+                        <span>Drag corners on card to adjust width &amp; height</span>
+                        {currentSide.logoHeightMm && (
+                          <button
+                            type="button"
+                            onClick={() => setCurrentSide({ ...currentSide, logoHeightMm: undefined })}
+                            className="text-[#7C3AED] font-semibold hover:underline"
+                          >
+                            Reset Ratio
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>

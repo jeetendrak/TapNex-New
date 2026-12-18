@@ -1,4 +1,10 @@
 import { resolveCardTokens } from './printPdf';
+import {
+  getTargetBoundsPct,
+  mmToTrimHeightPct,
+  mmToTrimWidthPct,
+  normalizeSideElementLayout,
+} from './cardLayout';
 import type {
   CardSideDesign,
   CardTemplateRecord,
@@ -291,9 +297,10 @@ function materializeElementWithProfile(
  */
 export function populateSideWithProfileInfo(
   side: CardSideDesign,
-  info: Partial<PersonalInformation>
+  info: Partial<PersonalInformation>,
+  orientation: 'landscape' | 'vertical' = 'landscape'
 ): CardSideDesign {
-  const cloned = JSON.parse(JSON.stringify(side)) as CardSideDesign;
+  const cloned = normalizeSideElementLayout(side, orientation);
   const resolvedAvatarUrl = cloned.showAvatar
     ? cloned.avatarDataUrl || info.photoDataUrl || ''
     : cloned.avatarDataUrl || '';
@@ -407,58 +414,181 @@ export function doesSideContainField(
   });
 }
 
-export function getNextCleanCardTextSlot(side: CardSideDesign): {
+function isHexColorDark(hex?: string): boolean {
+  if (!hex || hex === 'transparent') return false;
+  const clean = hex.replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  if (full.length !== 6) return false;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum < 0.54;
+}
+
+function getZoneContrastColor(side: CardSideDesign, xCenterPct: number, yCenterPct: number): string {
+  const shapes = side.shapes || [];
+  let bgHex = side.backgroundColor || '#FFFFFF';
+  for (const shp of shapes) {
+    if (
+      shp.color &&
+      shp.color !== 'transparent' &&
+      (shp.kind === 'rect' || shp.kind === 'pill') &&
+      shp.widthPct >= 14 &&
+      shp.heightPct >= 8 &&
+      xCenterPct >= shp.xPct &&
+      xCenterPct <= shp.xPct + shp.widthPct &&
+      yCenterPct >= shp.yPct &&
+      yCenterPct <= shp.yPct + shp.heightPct
+    ) {
+      bgHex = shp.color;
+    }
+  }
+  return isHexColorDark(bgHex) ? '#F8FAFC' : '#0B1D3A';
+}
+
+function boxesOverlap(
+  a: { x: number; y: number; w: number; h: number },
+  b: { x: number; y: number; w: number; h: number },
+  padX = 1.5,
+  padY = 1.5
+): boolean {
+  return (
+    a.x < b.x + b.w + padX &&
+    a.x + a.w + padX > b.x &&
+    a.y < b.y + b.h + padY &&
+    a.y + a.h + padY > b.y
+  );
+}
+
+export function getNextCleanCardTextSlot(
+  side: CardSideDesign,
+  orientation: 'landscape' | 'vertical' = 'landscape'
+): {
   xPct: number;
   yPct: number;
   maxWidthPct: number;
+  align: 'left' | 'center' | 'right';
+  suggestedColor: string;
 } {
   const elements = side.elements || [];
+  const qrBox = side.showQrSlot
+    ? getTargetBoundsPct(side, { kind: 'qr' }, orientation)
+    : null;
+  const avatarBox = side.showAvatar
+    ? getTargetBoundsPct(side, { kind: 'avatar' }, orientation)
+    : null;
+  const logoBox = side.logoDataUrl
+    ? {
+        xPct: side.logoX,
+        yPct: side.logoY,
+        wPct: mmToTrimWidthPct(side.logoWidthMm || 14, orientation),
+        hPct:
+          side.logoHeightMm && side.logoHeightMm > 0
+            ? mmToTrimHeightPct(side.logoHeightMm, orientation)
+            : mmToTrimWidthPct(side.logoWidthMm || 14, orientation) * 0.65,
+      }
+    : null;
+
+  const occupiedRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+  if (qrBox) occupiedRects.push({ x: qrBox.xPct, y: qrBox.yPct, w: qrBox.wPct, h: qrBox.hPct });
+  if (avatarBox) occupiedRects.push({ x: avatarBox.xPct, y: avatarBox.yPct, w: avatarBox.wPct, h: avatarBox.hPct });
+  if (logoBox) occupiedRects.push({ x: logoBox.xPct, y: logoBox.yPct, w: logoBox.wPct, h: logoBox.hPct });
+
+  for (const el of elements) {
+    const b = getTargetBoundsPct(side, { kind: 'text', id: el.id }, orientation);
+    if (b) {
+      occupiedRects.push({ x: b.xPct, y: b.yPct, w: b.wPct, h: Math.max(6.5, b.hPct) });
+    }
+  }
+  for (const shp of side.shapes || []) {
+    // Avoid placing text over foreground rules/pills (skip large background panel rects)
+    if (shp.kind === 'line' || (shp.kind === 'pill' && shp.heightPct <= 14)) {
+      occupiedRects.push({ x: shp.xPct, y: shp.yPct, w: shp.widthPct, h: Math.max(2.5, shp.heightPct) });
+    }
+  }
+
+  // Detect dominant column & alignment from existing elements on this side
+  let primaryX = 8;
+  let primaryMaxW = 82;
+  let primaryAlign: 'left' | 'center' | 'right' = 'left';
+
+  if (elements.length > 0) {
+    const counts = new Map<string, { count: number; xPct: number; maxWidthPct: number; align: 'left' | 'center' | 'right' }>();
+    for (const el of elements) {
+      const x = Number((el.xPct ?? 8).toFixed(0));
+      const w = Number((el.maxWidthPct || 54).toFixed(0));
+      const al = el.align || 'left';
+      const key = `${x}:${w}:${al}`;
+      const cur = counts.get(key);
+      counts.set(key, { count: (cur?.count || 0) + 1, xPct: el.xPct, maxWidthPct: el.maxWidthPct || 54, align: al });
+    }
+    const dominant = [...counts.values()].sort((a, b) => b.count - a.count)[0];
+    if (dominant && dominant.count >= Math.max(1, Math.floor(elements.length / 2))) {
+      primaryX = dominant.xPct;
+      primaryMaxW = Math.max(30, Math.min(84, dominant.maxWidthPct));
+      primaryAlign = dominant.align;
+    }
+  } else {
+    const hasRightQr = Boolean(side.showQrSlot && (side.qrSlotX ?? 68) >= 48);
+    const hasLeftQr = Boolean(side.showQrSlot && (side.qrSlotX ?? 68) < 42);
+    const hasLeftAvatar = Boolean(side.showAvatar && (side.avatarX ?? 8) < 38);
+    primaryX = hasLeftAvatar
+      ? Math.max(8, Math.min(48, (side.avatarX ?? 8) + 26))
+      : hasLeftQr
+        ? Math.max(8, Math.min(48, (side.qrSlotX ?? 8) + 26))
+        : 8;
+    primaryMaxW = hasRightQr
+      ? Math.max(34, Math.min(82, (side.qrSlotX ?? 68) - primaryX - 4))
+      : Math.max(36, Math.min(84, 92 - primaryX));
+  }
+
+  const candidateColumns: Array<{ xPct: number; maxWidthPct: number; align: 'left' | 'center' | 'right' }> = [
+    { xPct: primaryX, maxWidthPct: primaryMaxW, align: primaryAlign },
+  ];
+
+  // Fallback clean left column if primary was narrow/full
   const hasRightQr = Boolean(side.showQrSlot && (side.qrSlotX ?? 68) >= 48);
-  const hasLeftQr = Boolean(side.showQrSlot && (side.qrSlotX ?? 68) < 42);
-  const hasLeftAvatar = Boolean(side.showAvatar && (side.avatarX ?? 8) < 38);
+  const leftFallbackW = hasRightQr ? Math.max(34, (side.qrSlotX ?? 68) - 12) : 82;
+  if (Math.abs(primaryX - 8) > 6) {
+    candidateColumns.push({ xPct: 8, maxWidthPct: leftFallbackW, align: 'left' });
+  }
+  if (!hasRightQr && Math.abs(primaryX - 50) > 6) {
+    candidateColumns.push({ xPct: 50, maxWidthPct: 44, align: primaryAlign === 'center' ? 'center' : 'left' });
+  }
 
-  const primaryX = hasLeftAvatar
-    ? Math.max(8, Math.min(44, (side.avatarX ?? 8) + 26))
-    : hasLeftQr
-      ? Math.max(8, Math.min(44, (side.qrSlotX ?? 8) + 26))
-      : 8;
-  const primaryMaxW = hasRightQr
-    ? Math.max(36, Math.min(82, (side.qrSlotX ?? 68) - primaryX - 4))
-    : Math.max(40, Math.min(84, 92 - primaryX));
+  const candidateRows = [12, 20, 28, 36, 44, 52, 60, 68, 76, 84, 88];
+  const boxH = 7;
 
-  const candidateRows = [12, 21, 30, 39, 48, 57, 66, 75, 84];
-  for (const y of candidateRows) {
-    const occupied = elements.some(
-      (el) => Math.abs((el.yPct ?? 0) - y) < 7.5 && Math.abs((el.xPct ?? 0) - primaryX) < 35
-    );
-    if (!occupied) {
-      return { xPct: Number(primaryX.toFixed(1)), yPct: y, maxWidthPct: Number(primaryMaxW.toFixed(0)) };
+  for (const col of candidateColumns) {
+    for (const y of candidateRows) {
+      const cand = { x: col.xPct, y, w: col.maxWidthPct, h: boxH };
+      const collides = occupiedRects.some((r) => boxesOverlap(cand, r, 1.5, 1.5));
+      if (!collides) {
+        return {
+          xPct: Number(col.xPct.toFixed(1)),
+          yPct: y,
+          maxWidthPct: Number(col.maxWidthPct.toFixed(0)),
+          align: col.align,
+          suggestedColor: getZoneContrastColor(side, col.xPct + col.maxWidthPct / 2, y + 3),
+        };
+      }
     }
   }
 
-  // Secondary column (e.g. right side if not covered by QR)
-  const secondaryX = hasRightQr ? 8 : 52;
-  const secondaryMaxW = hasRightQr ? Math.max(36, (side.qrSlotX ?? 68) - 12) : 40;
-  for (const y of candidateRows) {
-    const overlapsQr =
-      side.showQrSlot &&
-      secondaryX + secondaryMaxW > (side.qrSlotX ?? 68) - 3 &&
-      secondaryX < (side.qrSlotX ?? 68) + 24 &&
-      y > (side.qrSlotY ?? 22) - 6 &&
-      y < (side.qrSlotY ?? 22) + 34;
-    if (overlapsQr) continue;
-    const occupied = elements.some(
-      (el) => Math.abs((el.yPct ?? 0) - y) < 7.5 && Math.abs((el.xPct ?? 0) - secondaryX) < 25
-    );
-    if (!occupied) {
-      return { xPct: secondaryX, yPct: y, maxWidthPct: secondaryMaxW };
-    }
-  }
-
-  const offset = (elements.length % 5) * 6;
+  const fallbackY = Math.min(86, 16 + (elements.length % 7) * 9);
   return {
-    xPct: 10 + (elements.length % 3) * 4,
-    yPct: Math.min(84, 20 + offset),
-    maxWidthPct: Math.max(42, primaryMaxW),
+    xPct: Number(primaryX.toFixed(1)),
+    yPct: fallbackY,
+    maxWidthPct: Number(primaryMaxW.toFixed(0)),
+    align: primaryAlign,
+    suggestedColor: getZoneContrastColor(side, primaryX + primaryMaxW / 2, fallbackY + 3),
   };
 }
+

@@ -15,6 +15,8 @@ import {
   Lock,
   X,
   SlidersHorizontal,
+  Share2,
+  ListPlus,
 } from 'lucide-react';
 import { PortalLayout } from '../../components/PortalLayout';
 import { CustomerOverviewDashboard } from '../../components/CustomerOverviewDashboard';
@@ -258,7 +260,7 @@ const WatermarkedProfileModal: React.FC<{
               )}
               {v.shortBio && info.shortBio && (
                 <div
-                  className="mt-2.5 w-full text-xs text-slate-600 leading-relaxed [&_p]:my-1"
+                  className="mt-2.5 w-full text-left text-justify text-xs text-slate-600 leading-relaxed [&_p]:my-1 [&_p]:text-justify [&_div]:text-justify"
                   dangerouslySetInnerHTML={{ __html: sanitizeRichBioHtml(info.shortBio) }}
                 />
               )}
@@ -1004,43 +1006,61 @@ const CustomerProfileHubHeader: React.FC<{
   onOpenCreateModal,
   canCreateProfile = true,
 }) => {
-  const tabs: { id: 'profile' | 'social' | 'custom' | 'visibility'; label: string; to: string }[] = [
-    { id: 'profile', label: 'Profile Info', to: '/dashboard/profile' },
-    { id: 'social', label: 'Social Links', to: '/dashboard/social-links' },
-    { id: 'custom', label: 'Custom Fields', to: '/dashboard/custom-fields' },
-    { id: 'visibility', label: 'Public Profile Settings', to: '/dashboard/visibility' },
+  const tabs: {
+    id: 'profile' | 'social' | 'custom' | 'visibility';
+    label: string;
+    subtitle: string;
+    to: string;
+    icon: React.ReactNode;
+  }[] = [
+    {
+      id: 'profile',
+      label: 'Profile Info',
+      subtitle: 'Photo, bio & contact details',
+      to: '/dashboard/profile',
+      icon: <UserCheck className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: 'social',
+      label: 'Social Links',
+      subtitle: 'WhatsApp, LinkedIn & URLs',
+      to: '/dashboard/social-links',
+      icon: <Share2 className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: 'custom',
+      label: 'Custom Fields',
+      subtitle: 'Add extra profile entries',
+      to: '/dashboard/custom-fields',
+      icon: <ListPlus className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: 'visibility',
+      label: 'Public Profile Settings',
+      subtitle: 'Privacy, visibility & preview',
+      to: '/dashboard/visibility',
+      icon: <Eye className="h-4 w-4 shrink-0" />,
+    },
   ];
 
   return (
     <div className="bg-white border border-[#E9E4F5] rounded-2xl p-4 sm:p-5 mb-6 space-y-4">
+      {/* Row 1: Active Profile Switcher & Create Profile Action */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1.5 bg-[#F3EEFF]/70 p-1 rounded-xl border border-[#E9E4F5]">
-          {tabs.map((tab) => (
-            <Link
-              key={tab.id}
-              to={tab.to}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                activeTab === tab.id
-                  ? 'bg-[#18142C] text-white shadow-xs'
-                  : 'text-slate-600 hover:text-[#18142C] hover:bg-white/80'
-              }`}
-            >
-              {tab.label}
-            </Link>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {profiles.length > 0 && activeProfile && (
-            <div className="flex items-center gap-2">
-              <label htmlFor="profile-switcher-select" className="text-xs font-semibold text-slate-600 whitespace-nowrap">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          {profiles.length > 0 && activeProfile ? (
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <label
+                htmlFor="profile-switcher-select"
+                className="text-xs font-semibold text-slate-600 whitespace-nowrap"
+              >
                 Active Profile:
               </label>
               <select
                 id="profile-switcher-select"
                 value={activeProfile.profileId}
                 onChange={(e) => onSelectProfile(e.target.value)}
-                className="px-3 py-2 border border-slate-300 rounded-xl text-xs font-semibold bg-white text-[#18142C] min-w-[190px]"
+                className="px-3 py-2 border border-slate-300 rounded-xl text-xs font-semibold bg-white text-[#18142C] min-w-[220px] max-w-full sm:max-w-xs"
               >
                 {profiles.map((p) => (
                   <option key={p.profileId} value={p.profileId}>
@@ -1049,8 +1069,14 @@ const CustomerProfileHubHeader: React.FC<{
                 ))}
               </select>
             </div>
+          ) : (
+            <span className="text-xs font-medium text-slate-500">
+              Select a section below to fill out your digital profile.
+            </span>
           )}
+        </div>
 
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {onOpenCreateModal && (canCreateProfile || profiles.length === 0) && (
             <div className="flex flex-wrap items-center gap-2">
               {onChangeProfileType && (
@@ -1078,7 +1104,7 @@ const CustomerProfileHubHeader: React.FC<{
               <button
                 type="button"
                 onClick={onOpenCreateModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold shadow-xs whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold shadow-xs whitespace-nowrap shrink-0"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>Create Digital Profile</span>
@@ -1087,6 +1113,48 @@ const CustomerProfileHubHeader: React.FC<{
           )}
         </div>
       </div>
+
+      {/* Row 2: Dedicated Full-Width Section Menu */}
+      <nav
+        aria-label="Profile entry sections"
+        className="pt-3.5 border-t border-[#E9E4F5] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"
+      >
+        {tabs.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <Link
+              key={tab.id}
+              to={tab.to}
+              aria-current={isActive ? 'page' : undefined}
+              className={`group flex items-center gap-3 px-3.5 py-2.5 rounded-xl border transition-colors min-h-[52px] ${
+                isActive
+                  ? 'bg-[#18142C] text-white border-[#18142C] shadow-xs'
+                  : 'bg-[#FAF9FE] text-slate-700 border-[#E9E4F5] hover:bg-[#F3EEFF]/60 hover:border-[#C4B5FD] hover:text-[#18142C]'
+              }`}
+            >
+              <span
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                  isActive
+                    ? 'bg-white/15 text-[#A5F3FC]'
+                    : 'bg-white text-[#7C3AED] border border-[#E9E4F5] group-hover:border-[#C4B5FD]'
+                }`}
+              >
+                {tab.icon}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold truncate leading-tight">{tab.label}</div>
+                <div
+                  className={`text-[11px] truncate mt-0.5 leading-tight ${
+                    isActive ? 'text-slate-300' : 'text-slate-500'
+                  }`}
+                >
+                  {tab.subtitle}
+                </div>
+              </div>
+            </Link>
+          );
+        })}
+      </nav>
     </div>
   );
 };

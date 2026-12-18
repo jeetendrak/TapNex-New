@@ -300,6 +300,7 @@ export interface CardSideDesign {
   logoX: number;
   logoY: number;
   logoWidthMm: number;
+  logoHeightMm?: number;
   avatarDataUrl?: string;
   showAvatar?: boolean;
   avatarShape?: 'circle' | 'rounded' | 'square';

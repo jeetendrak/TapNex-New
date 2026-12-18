@@ -7,7 +7,9 @@ import {
   getFontWidthRatio,
   getStarburstPolygonPoints,
   getStudioBaseWidthPx,
+  getTargetPositionPct,
   isSameTarget,
+  mmToTrimHeightPct,
   mmToTrimWidthPct,
   resolveSideMediaClipCircle,
   type SelectableCardTarget,
@@ -31,8 +33,19 @@ interface CardCanvasPreviewProps {
   interactive?: boolean;
   selectedTarget?: CardCanvasTarget | null;
   selectedTargets?: CardCanvasTarget[];
+  multiSelectMode?: boolean;
   onSelectTarget?: (target: CardCanvasTarget | null, additive?: boolean) => void;
   onMoveItem?: (target: CardCanvasTarget, xPct: number, yPct: number) => void;
+  onMoveGroup?: (
+    updates: Array<{ target: CardCanvasTarget; xPct: number; yPct: number }>,
+    primaryTarget: CardCanvasTarget
+  ) => void;
+  onResizeLogo?: (patch: {
+    logoX: number;
+    logoY: number;
+    logoWidthMm: number;
+    logoHeightMm: number;
+  }) => void;
   onDragEnd?: () => void;
   guidelines?: { vertical?: number[]; horizontal?: number[] };
   editingTextId?: string | null;
@@ -57,8 +70,11 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
   interactive = false,
   selectedTarget,
   selectedTargets,
+  multiSelectMode = false,
   onSelectTarget,
   onMoveItem,
+  onMoveGroup,
+  onResizeLogo,
   onDragEnd,
   guidelines,
   editingTextId,
@@ -69,12 +85,24 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
   selectedElementId,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const logoImgRef = useRef<HTMLImageElement | null>(null);
   const [dragging, setDragging] = useState<{
     target: CardCanvasTarget;
     startX: number;
     startY: number;
     origXPct: number;
     origYPct: number;
+    groupOrig?: Array<{ target: CardCanvasTarget; xPct: number; yPct: number }>;
+    moved: boolean;
+  } | null>(null);
+  const [resizingLogo, setResizingLogo] = useState<{
+    corner: 'nw' | 'ne' | 'sw' | 'se';
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    origWidthMm: number;
+    origHeightMm: number;
     moved: boolean;
   } | null>(null);
   const [localEditingId, setLocalEditingId] = useState<string | null>(null);
@@ -108,7 +136,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
     : { backgroundColor: side.backgroundColor || '#0B1D3A' };
 
   useEffect(() => {
-    if (!dragging || !onMoveItem) return;
+    if (!dragging || (!onMoveItem && !onMoveGroup)) return;
 
     const handleMove = (e: PointerEvent) => {
       const dist = Math.hypot(e.clientX - dragging.startX, e.clientY - dragging.startY);
@@ -117,19 +145,38 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
       if (!box || box.width <= 0 || box.height <= 0) return;
       const dxPct = ((e.clientX - dragging.startX) / box.width) * 100;
       const dyPct = ((e.clientY - dragging.startY) / box.height) * 100;
+
+      if (!dragging.moved) {
+        setDragging((prev) => (prev ? { ...prev, moved: true } : null));
+      }
+
+      if (dragging.groupOrig && onMoveGroup) {
+        const updates = dragging.groupOrig.map((item) => ({
+          target: item.target,
+          xPct: Number((item.xPct + dxPct).toFixed(2)),
+          yPct: Number((item.yPct + dyPct).toFixed(2)),
+        }));
+        onMoveGroup(updates, dragging.target);
+        return;
+      }
+
+      if (!onMoveItem) return;
       const hasClip = Boolean(resolveSideMediaClipCircle(side));
       const isMediaTarget = dragging.target.kind === 'avatar' || dragging.target.kind === 'logo';
       const minBound = dragging.target.kind === 'shape' ? -25 : hasClip && isMediaTarget ? -35 : 2;
       const maxBound = dragging.target.kind === 'shape' ? 95 : hasClip && isMediaTarget ? 95 : 88;
       const nextX = Number(Math.max(minBound, Math.min(maxBound, dragging.origXPct + dxPct)).toFixed(2));
       const nextY = Number(Math.max(minBound, Math.min(maxBound, dragging.origYPct + dyPct)).toFixed(2));
-      if (!dragging.moved) {
-        setDragging((prev) => (prev ? { ...prev, moved: true } : null));
-      }
       onMoveItem(dragging.target, nextX, nextY);
     };
 
     const handleUp = () => {
+      if (dragging.groupOrig && !dragging.moved) {
+        onSelectTarget?.(dragging.target, false);
+        if (dragging.target.kind === 'text') {
+          onSelectElement?.(dragging.target.id);
+        }
+      }
       setDragging(null);
       onDragEnd?.();
     };
@@ -142,7 +189,123 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
-  }, [dragging, onMoveItem, onDragEnd]);
+  }, [dragging, onMoveItem, onMoveGroup, onDragEnd, onSelectTarget, onSelectElement, side]);
+
+  useEffect(() => {
+    if (!resizingLogo || !onResizeLogo) return;
+
+    const handleResizeMove = (e: PointerEvent) => {
+      const cardBox = containerRef.current?.getBoundingClientRect();
+      if (!cardBox || cardBox.width <= 0 || cardBox.height <= 0) return;
+      const dist = Math.hypot(e.clientX - resizingLogo.startX, e.clientY - resizingLogo.startY);
+      if (!resizingLogo.moved && dist < 2) return;
+
+      const trim = getCardTrimMm(orientation);
+      const dxPct = ((e.clientX - resizingLogo.startX) / cardBox.width) * 100;
+      const dyPct = ((e.clientY - resizingLogo.startY) / cardBox.height) * 100;
+
+      const origWPct = mmToTrimWidthPct(resizingLogo.origWidthMm, orientation);
+      const origHPct = mmToTrimHeightPct(resizingLogo.origHeightMm, orientation);
+      const minWPct = mmToTrimWidthPct(4, orientation);
+      const minHPct = mmToTrimHeightPct(4, orientation);
+
+      let nextWPct = resizingLogo.corner.includes('e') ? origWPct + dxPct : origWPct - dxPct;
+      let nextHPct = resizingLogo.corner.includes('s') ? origHPct + dyPct : origHPct - dyPct;
+
+      nextWPct = Math.max(minWPct, Math.min(96, nextWPct));
+      nextHPct = Math.max(minHPct, Math.min(96, nextHPct));
+
+      if (e.shiftKey && resizingLogo.origWidthMm > 0 && resizingLogo.origHeightMm > 0) {
+        const aspect = resizingLogo.origWidthMm / resizingLogo.origHeightMm;
+        const candWmm = (nextWPct / 100) * trim.width;
+        const candHmm = (nextHPct / 100) * trim.height;
+        if (Math.abs(dxPct) >= Math.abs(dyPct)) {
+          const lockedHmm = Math.max(4, Math.min(trim.height, candWmm / aspect));
+          const lockedWmm = lockedHmm * aspect;
+          nextWPct = mmToTrimWidthPct(lockedWmm, orientation);
+          nextHPct = mmToTrimHeightPct(lockedHmm, orientation);
+        } else {
+          const lockedWmm = Math.max(4, Math.min(trim.width, candHmm * aspect));
+          const lockedHmm = lockedWmm / aspect;
+          nextWPct = mmToTrimWidthPct(lockedWmm, orientation);
+          nextHPct = mmToTrimHeightPct(lockedHmm, orientation);
+        }
+      }
+
+      const nextWidthMm = Number(
+        Math.max(4, Math.min(trim.width, (nextWPct / 100) * trim.width)).toFixed(1)
+      );
+      const nextHeightMm = Number(
+        Math.max(4, Math.min(trim.height, (nextHPct / 100) * trim.height)).toFixed(1)
+      );
+
+      const finalWPct = mmToTrimWidthPct(nextWidthMm, orientation);
+      const finalHPct = mmToTrimHeightPct(nextHeightMm, orientation);
+
+      const rawX = resizingLogo.corner.includes('w')
+        ? resizingLogo.origX + origWPct - finalWPct
+        : resizingLogo.origX;
+      const rawY = resizingLogo.corner.includes('n')
+        ? resizingLogo.origY + origHPct - finalHPct
+        : resizingLogo.origY;
+
+      const nextX = Number(Math.max(-15, Math.min(94, rawX)).toFixed(2));
+      const nextY = Number(Math.max(-15, Math.min(94, rawY)).toFixed(2));
+
+      if (!resizingLogo.moved) {
+        setResizingLogo((prev) => (prev ? { ...prev, moved: true } : null));
+      }
+
+      onResizeLogo({
+        logoX: nextX,
+        logoY: nextY,
+        logoWidthMm: nextWidthMm,
+        logoHeightMm: nextHeightMm,
+      });
+    };
+
+    const handleResizeUp = () => {
+      setResizingLogo(null);
+      onDragEnd?.();
+    };
+
+    window.addEventListener('pointermove', handleResizeMove);
+    window.addEventListener('pointerup', handleResizeUp);
+    window.addEventListener('pointercancel', handleResizeUp);
+    return () => {
+      window.removeEventListener('pointermove', handleResizeMove);
+      window.removeEventListener('pointerup', handleResizeUp);
+      window.removeEventListener('pointercancel', handleResizeUp);
+    };
+  }, [resizingLogo, onResizeLogo, onDragEnd, orientation]);
+
+  const startLogoResize = (e: React.PointerEvent, corner: 'nw' | 'ne' | 'sw' | 'se') => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!interactive || !onResizeLogo) return;
+    const cardBox = containerRef.current?.getBoundingClientRect();
+    const trim = getCardTrimMm(orientation);
+    const origWidthMm = side.logoWidthMm || 14;
+    let origHeightMm = side.logoHeightMm || 0;
+    if (!origHeightMm) {
+      const imgRect = logoImgRef.current?.getBoundingClientRect();
+      if (imgRect && cardBox && cardBox.height > 0 && imgRect.height > 0) {
+        origHeightMm = Number(((imgRect.height / cardBox.height) * trim.height).toFixed(1));
+      } else {
+        origHeightMm = Number((origWidthMm * 0.65).toFixed(1));
+      }
+    }
+    setResizingLogo({
+      corner,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: side.logoX,
+      origY: side.logoY,
+      origWidthMm,
+      origHeightMm: Math.max(4, origHeightMm),
+      moved: false,
+    });
+  };
 
   const startDrag = (
     e: React.PointerEvent,
@@ -151,20 +314,37 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
     origYPct: number
   ) => {
     e.stopPropagation();
-    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
-    if (target.kind === 'text' && !additive) {
-      onSelectElement?.(target.id);
+    const additive = Boolean(e.shiftKey || e.ctrlKey || e.metaKey || multiSelectMode);
+    const isAlreadyInGroup =
+      !additive &&
+      Boolean(selectedTargets && selectedTargets.length > 1 && isTargetSelected(target));
+    if (!isAlreadyInGroup) {
+      if (target.kind === 'text' && !additive) {
+        onSelectElement?.(target.id);
+      }
+      onSelectTarget?.(target, additive);
     }
-    onSelectTarget?.(target, additive);
-    if (!interactive || !onMoveItem) return;
+    if (!interactive || (!onMoveItem && !onMoveGroup)) return;
     if (additive) return;
     if (target.kind === 'text' && activeEditingId === target.id) return;
+
+    const groupOrig =
+      isAlreadyInGroup && selectedTargets && onMoveGroup
+        ? selectedTargets
+            .map((t) => {
+              const pos = getTargetPositionPct(side, t);
+              return pos ? { target: t, xPct: pos.xPct, yPct: pos.yPct } : null;
+            })
+            .filter((item): item is { target: CardCanvasTarget; xPct: number; yPct: number } => item !== null)
+        : undefined;
+
     setDragging({
       target,
       startX: e.clientX,
       startY: e.clientY,
       origXPct,
       origYPct,
+      groupOrig: groupOrig && groupOrig.length > 1 ? groupOrig : undefined,
       moved: false,
     });
   };
@@ -276,7 +456,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
                   opacity: shp.opacity ?? 1,
                   transform: shp.rotationDeg ? `rotate(${shp.rotationDeg}deg)` : undefined,
                 }}
-                className={`absolute bg-transparent p-0 transition-shadow ${
+                className={`absolute bg-transparent p-0 focus:outline-none transition-shadow ${
                   interactive ? 'cursor-move touch-none hover:ring-1 hover:ring-cyan-400 rounded' : 'pointer-events-none'
                 } ${isSelected ? 'ring-2 ring-cyan-400 rounded' : ''}`}
                 title={interactive ? 'Click to select · Drag to move Starburst' : undefined}
@@ -324,7 +504,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
                 transform: shp.rotationDeg ? `rotate(${shp.rotationDeg}deg)` : undefined,
                 ...shapeBg,
               }}
-              className={`absolute transition-shadow ${
+              className={`absolute focus:outline-none transition-shadow ${
                 interactive ? 'cursor-move touch-none hover:ring-1 hover:ring-cyan-400' : 'pointer-events-none'
               } ${isSelected ? 'ring-2 ring-cyan-400' : ''}`}
               title={interactive ? 'Click to select (Shift+Click for multi-select) · Drag to move' : undefined}
@@ -339,33 +519,79 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
           const renderLogoLayer = (clip?: MediaClipCircleSpec) => {
             if (!side.logoDataUrl) return null;
             const logoWidthTrimPct = mmToTrimWidthPct(side.logoWidthMm || 14, orientation);
+            const hasExplicitHeight = Boolean(side.logoHeightMm && side.logoHeightMm > 0);
+            const logoHeightTrimPct = hasExplicitHeight
+              ? mmToTrimHeightPct(side.logoHeightMm!, orientation)
+              : undefined;
             const leftPct = clip ? ((side.logoX - clip.xPct) / clip.widthPct) * 100 : side.logoX;
             const topPct = clip ? ((side.logoY - clip.yPct) / clip.heightPct) * 100 : side.logoY;
             const widthPct = clip ? (logoWidthTrimPct / clip.widthPct) * 100 : logoWidthTrimPct;
+            const heightPct =
+              logoHeightTrimPct !== undefined
+                ? clip
+                  ? (logoHeightTrimPct / clip.heightPct) * 100
+                  : logoHeightTrimPct
+                : undefined;
+            const isLogoSelected = isTargetSelected({ kind: 'logo' });
+            const showCornerHandles = Boolean(interactive && isLogoSelected && !clip && onResizeLogo);
+            const cornerHandles: Array<{
+              corner: 'nw' | 'ne' | 'sw' | 'se';
+              posClass: string;
+              cursorClass: string;
+              label: string;
+            }> = [
+              { corner: 'nw', posClass: '-top-1.5 -left-1.5', cursorClass: 'cursor-nwse-resize', label: 'Resize top-left corner' },
+              { corner: 'ne', posClass: '-top-1.5 -right-1.5', cursorClass: 'cursor-nesw-resize', label: 'Resize top-right corner' },
+              { corner: 'sw', posClass: '-bottom-1.5 -left-1.5', cursorClass: 'cursor-nesw-resize', label: 'Resize bottom-left corner' },
+              { corner: 'se', posClass: '-bottom-1.5 -right-1.5', cursorClass: 'cursor-nwse-resize', label: 'Resize bottom-right corner' },
+            ];
             return (
-              <button
-                type="button"
+              <div
+                role={interactive ? 'button' : undefined}
+                tabIndex={interactive ? 0 : undefined}
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => startDrag(e, { kind: 'logo' }, side.logoX, side.logoY)}
                 style={{
                   left: `${leftPct}%`,
                   top: `${topPct}%`,
                   width: `${widthPct}%`,
+                  ...(heightPct !== undefined ? { height: `${heightPct}%` } : {}),
                 }}
-                className={`absolute bg-transparent p-0 rounded transition-shadow ${
+                className={`absolute bg-transparent p-0 rounded focus:outline-none transition-shadow ${
                   interactive
                     ? 'pointer-events-auto cursor-move touch-none hover:ring-1 hover:ring-cyan-400'
                     : 'cursor-default pointer-events-none'
-                } ${isTargetSelected({ kind: 'logo' }) && !clip ? 'ring-2 ring-cyan-400' : ''}`}
-                title={interactive ? 'Drag to move Logo' : undefined}
+                } ${isLogoSelected && !clip ? 'ring-2 ring-cyan-400 z-20' : ''}`}
+                title={
+                  interactive
+                    ? 'Drag to move Logo · Drag corners to resize width & height (Shift keeps ratio)'
+                    : undefined
+                }
               >
                 <img
+                  ref={clip ? undefined : logoImgRef}
                   src={side.logoDataUrl}
                   alt="Company logo"
                   draggable={false}
-                  className="w-full h-auto object-contain pointer-events-none"
+                  className={
+                    hasExplicitHeight
+                      ? 'w-full h-full object-fill pointer-events-none'
+                      : 'w-full h-auto object-contain pointer-events-none'
+                  }
                 />
-              </button>
+                {showCornerHandles &&
+                  cornerHandles.map((h) => (
+                    <div
+                      key={h.corner}
+                      role="presentation"
+                      aria-label={h.label}
+                      title="Drag corner to adjust Logo Width & Height (hold Shift to lock aspect ratio)"
+                      onClick={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => startLogoResize(e, h.corner)}
+                      className={`absolute ${h.posClass} ${h.cursorClass} w-3 h-3 rounded-[2px] bg-white border-2 border-cyan-500 shadow-sm z-30 touch-none before:content-[''] before:absolute before:-inset-1.5`}
+                    />
+                  ))}
+              </div>
             );
           };
 
@@ -397,7 +623,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
                       ? `2px solid ${side.avatarBorderColor || '#FFFFFF'}`
                       : 'none',
                 }}
-                className={`absolute ${shapeClass} overflow-hidden flex items-center justify-center ${
+                className={`absolute ${shapeClass} overflow-hidden flex items-center justify-center focus:outline-none ${
                   resolvedPhoto ? 'bg-transparent' : 'bg-slate-200'
                 } ${
                   interactive
@@ -485,7 +711,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
               top: `${side.nfcY ?? 10}%`,
               color: side.nfcIconColor || '#38BDF8',
             }}
-            className={`absolute p-0.5 rounded rotate-90 transition-shadow ${
+            className={`absolute p-0.5 rounded rotate-90 focus:outline-none transition-shadow ${
               interactive
                 ? 'cursor-move touch-none hover:ring-1 hover:ring-cyan-400'
                 : 'pointer-events-none'
@@ -626,7 +852,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
                     width: `${box.widthPct}%`,
                     height: `${hitHeightPct}%`,
                   }}
-                  className={`absolute bg-transparent transition-shadow ${
+                  className={`absolute bg-transparent focus:outline-none transition-shadow ${
                     interactive || onSelectElement || onSelectTarget
                       ? 'cursor-move touch-none hover:ring-1 hover:ring-cyan-400 rounded'
                       : 'pointer-events-none'
@@ -670,7 +896,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
                 overflowWrap: 'break-word',
                 wordBreak: 'break-word',
               }}
-              className={`absolute leading-[1.25] transition-shadow ${
+              className={`absolute leading-[1.25] focus:outline-none transition-shadow ${
                 interactive || onSelectElement || onSelectTarget
                   ? 'cursor-move touch-none hover:ring-1 hover:ring-cyan-400 rounded'
                   : 'cursor-default'
@@ -694,7 +920,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
               width: `${mmToTrimWidthPct(side.qrSizeMm || 17, orientation)}%`,
               aspectRatio: '1 / 1',
             }}
-            className={`absolute bg-white rounded-md p-1 flex items-center justify-center shadow-xs border border-slate-200 ${
+            className={`absolute bg-white rounded-md p-1 flex items-center justify-center shadow-xs border border-slate-200 focus:outline-none ${
               interactive ? 'cursor-move touch-none hover:ring-2 hover:ring-cyan-400' : 'cursor-default'
             } ${isTargetSelected({ kind: 'qr' }) ? 'ring-2 ring-cyan-400' : ''}`}
             title={interactive ? 'Drag to adjust QR Code position' : undefined}

@@ -38,11 +38,19 @@ import {
 import { generateHighResQrArtwork, generatePrinterAuthId } from '../src/lib/qrArtwork';
 import { ROLE_CAPABILITY_MATRIX, ROLE_GUIDES } from '../src/data/guideContent';
 import {
+  adaptSideForOrientation,
   alignTargetsOnSide,
   applyElementSnapshot,
+  applyTargetPositionsOnSide,
   areElementSnapshotsEqual,
+  centerGroupOnSide,
   computeSnapAndGuidelines,
+  distributeTargetsOnSide,
   extractElementSnapshot,
+  getTargetBoundsPct,
+  mmToTrimHeightPct,
+  mmToTrimWidthPct,
+  normalizeSideElementLayout,
   nudgeTargetsOnSide,
   resetSingleElementOnSide,
   resolveSideMediaClipCircle,
@@ -852,6 +860,79 @@ describe('Design Studio Layout Engine, Rich Bio Sanitizer & Link Controls', () =
     expect(nudgedFine.elements[0].xPct).toBe(10.25);
     expect(nudgedFine.elements[0].yPct).toBe(19.75);
     expect(nudgedFine.elements[1].xPct).toBe(40);
+  });
+
+  it('supports corner logo width & height bounds, undo snapshots, group centering, group distribution, and independent front/back logos', () => {
+    const baseFront = createBlankSideDesign('front');
+    const baseBack = createBlankSideDesign('back');
+
+    const withLogos = {
+      ...baseFront,
+      logoDataUrl: 'data:image/png;base64,FRONT_LOGO',
+      logoX: 12,
+      logoY: 16,
+      logoWidthMm: 24,
+      logoHeightMm: 18,
+      elements: [
+        { ...baseFront.elements[0], id: 'g1', xPct: 10, yPct: 15, maxWidthPct: 20 },
+        { ...baseFront.elements[1], id: 'g2', xPct: 14, yPct: 40, maxWidthPct: 20 },
+        { ...baseFront.elements[0], id: 'g3', xPct: 18, yPct: 55, maxWidthPct: 20 },
+      ],
+    };
+    const backOnlyLogo = {
+      ...baseBack,
+      logoDataUrl: 'data:image/png;base64,BACK_LOGO',
+      logoX: 20,
+      logoY: 20,
+      logoWidthMm: 16,
+      logoHeightMm: 10,
+      showAvatar: false,
+    };
+
+    const logoBounds = getTargetBoundsPct(withLogos, { kind: 'logo' }, 'landscape');
+    expect(logoBounds).not.toBeNull();
+    expect(logoBounds!.hPct).toBeCloseTo(mmToTrimHeightPct(18, 'landscape'), 4);
+
+    const snap = extractElementSnapshot(withLogos, { kind: 'logo' });
+    const resized = { ...withLogos, logoWidthMm: 32, logoHeightMm: 22 };
+    const restored = applyElementSnapshot(resized, snap!);
+    expect(restored.logoWidthMm).toBe(24);
+    expect(restored.logoHeightMm).toBe(18);
+
+    const groupTargets = [
+      { kind: 'text' as const, id: 'g1' },
+      { kind: 'text' as const, id: 'g2' },
+      { kind: 'text' as const, id: 'g3' },
+    ];
+    const centeredGroup = centerGroupOnSide(withLogos, groupTargets, 'horizontal', 'landscape');
+    // Relative horizontal offsets between g1, g2, g3 remain intact while group center sits at 50%
+    expect(centeredGroup.elements[1].xPct - centeredGroup.elements[0].xPct).toBeCloseTo(4, 2);
+    expect(centeredGroup.elements[2].xPct - centeredGroup.elements[1].xPct).toBeCloseTo(4, 2);
+
+    const distributedV = distributeTargetsOnSide(withLogos, groupTargets, 'vertical', 'landscape');
+    const b0 = getTargetBoundsPct(distributedV, { kind: 'text', id: 'g1' }, 'landscape')!;
+    const b1 = getTargetBoundsPct(distributedV, { kind: 'text', id: 'g2' }, 'landscape')!;
+    const b2 = getTargetBoundsPct(distributedV, { kind: 'text', id: 'g3' }, 'landscape')!;
+    expect(b0.yPct).toBe(15);
+    expect(b2.yPct).toBe(55);
+    const gap1 = b1.yPct - (b0.yPct + b0.hPct);
+    const gap2 = b2.yPct - (b1.yPct + b1.hPct);
+    expect(gap1).toBeCloseTo(gap2, 1);
+
+    const groupMoved = applyTargetPositionsOnSide(withLogos, [
+      { target: { kind: 'text', id: 'g1' }, xPct: 22, yPct: 25 },
+      { target: { kind: 'logo' }, xPct: 30, yPct: 28 },
+    ]);
+    expect(groupMoved.elements[0].xPct).toBe(22);
+    expect(groupMoved.logoX).toBe(30);
+    expect(groupMoved.logoY).toBe(28);
+
+    // Front & back logos stay independent of profile photo and each other
+    const refreshedFront = refreshUneditedSideWithProfileInfo(withLogos, { photoDataUrl: 'data:image/png;base64,PROFILE_PHOTO' });
+    const refreshedBack = refreshUneditedSideWithProfileInfo(backOnlyLogo, { photoDataUrl: 'data:image/png;base64,PROFILE_PHOTO' });
+    expect(refreshedFront.logoDataUrl).toBe('data:image/png;base64,FRONT_LOGO');
+    expect(refreshedBack.logoDataUrl).toBe('data:image/png;base64,BACK_LOGO');
+    expect(refreshedBack.showAvatar).toBe(false);
   });
 
   it('sanitizes rich text biography HTML strictly and preserves safe formatting & hex colors', () => {
@@ -1672,6 +1753,81 @@ describe('Smart Safety Tags Shop, Multi-Profile Types, Auto-Slugs & Family Reuse
     expect(profilePagesSrc).toContain('initialProfileType');
     expect(profilePagesSrc).toContain('id="empty-profile-type-select"');
   });
+
+  it('left-aligns and justifies public profile bio and renders a clean 4-column profile section menu', () => {
+    const publicProfileSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/public/PublicProfilePage.tsx'),
+      'utf8'
+    );
+    const profilePagesSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/customer/CustomerProfilePages.tsx'),
+      'utf8'
+    );
+
+    expect(publicProfileSrc).toContain('text-left text-justify');
+    expect(publicProfileSrc).toContain('[&_p]:text-justify');
+    expect(profilePagesSrc).toContain('text-left text-justify');
+
+    const tabsBlockStart = profilePagesSrc.indexOf('const CustomerProfileHubHeader');
+    const navIdx = profilePagesSrc.indexOf('aria-label="Profile entry sections"', tabsBlockStart);
+    expect(tabsBlockStart).toBeGreaterThan(-1);
+    expect(navIdx).toBeGreaterThan(tabsBlockStart);
+    const tabsSnippet = profilePagesSrc.slice(tabsBlockStart, navIdx + 400);
+    expect(tabsSnippet).toContain('Profile Info');
+    expect(tabsSnippet).toContain('Social Links');
+    expect(tabsSnippet).toContain('Custom Fields');
+    expect(tabsSnippet).toContain('Public Profile Settings');
+    expect(tabsSnippet).toContain('lg:grid-cols-4');
+  });
+
+  it('keeps all card templates cleanly formatted across landscape and vertical orientations', () => {
+    const goldSplit = DEFAULT_CARD_TEMPLATES.find((t) => t.templateId === 'gold-obsidian-split');
+    expect(goldSplit).toBeDefined();
+    expect((goldSplit!.frontSpec.shapes || []).some((s) => s.id.startsWith('s-emblem-'))).toBe(false);
+    expect(goldSplit!.frontSpec.elements.every((e) => e.align === 'center')).toBe(true);
+    expect(goldSplit!.backSpec.showAvatar).toBe(false);
+    expect(goldSplit!.backSpec.avatarX).toBeGreaterThan(55);
+    expect(goldSplit!.backSpec.avatarY).toBeLessThan(20);
+    const backRightEls = goldSplit!.backSpec.elements.filter((e) => e.xPct >= 48);
+    expect(backRightEls.length).toBeGreaterThanOrEqual(4);
+    expect(backRightEls.every((e) => e.align === 'center')).toBe(true);
+
+    for (const tpl of DEFAULT_CARD_TEMPLATES) {
+      const normalizedBack = normalizeSideElementLayout(tpl.backSpec, 'landscape');
+      if (normalizedBack.showQrSlot && !resolveSideMediaClipCircle(normalizedBack) && normalizedBack.qrSlotX >= 55) {
+        const qrTop = normalizedBack.qrSlotY;
+        const qrBottom = qrTop + mmToTrimHeightPct(normalizedBack.qrSizeMm || 17, 'landscape');
+        for (const el of normalizedBack.elements) {
+          if (el.xPct < normalizedBack.qrSlotX - 6 && el.yPct + 8 > qrTop && el.yPct < qrBottom + 4) {
+            expect(el.xPct + (el.maxWidthPct || 82)).toBeLessThanOrEqual(normalizedBack.qrSlotX + 1);
+          }
+        }
+      }
+
+      if (tpl.supportsVertical) {
+        for (const side of [tpl.frontSpec, tpl.backSpec]) {
+          const verticalSide = adaptSideForOrientation(side, 'vertical', 'landscape');
+          if (verticalSide.showQrSlot && !resolveSideMediaClipCircle(verticalSide)) {
+            const qrW = mmToTrimWidthPct(verticalSide.qrSizeMm || 17, 'vertical');
+            expect(verticalSide.qrSlotX).toBeGreaterThanOrEqual(2);
+            expect(verticalSide.qrSlotX + qrW).toBeLessThanOrEqual(96.5);
+          }
+          for (const el of verticalSide.elements) {
+            expect(el.xPct).toBeGreaterThanOrEqual(2);
+            expect(el.xPct + (el.maxWidthPct || 82)).toBeLessThanOrEqual(96.5);
+            expect(el.yPct).toBeLessThanOrEqual(94);
+          }
+        }
+      }
+    }
+
+    const goldSlot = getNextCleanCardTextSlot(goldSplit!.frontSpec, 'landscape');
+    expect(goldSlot.align).toBe('center');
+    expect(goldSlot.suggestedColor).toBe('#F8FAFC');
+    expect(goldSlot.yPct).toBeGreaterThanOrEqual(12);
+    expect(goldSlot.yPct).toBeLessThanOrEqual(88);
+  });
 });
+
 
 

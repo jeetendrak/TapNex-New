@@ -31,6 +31,7 @@ import { sanitizeRichBioHtml } from './richText';
 import { clearAllLocalStudioDrafts } from './studioDraft';
 import { prepareCardDesignForFirestore } from './cardDesignSize';
 import { compressDataUrlWithinBudget } from './qrArtwork';
+import { normalizeSideElementLayout } from './cardLayout';
 import type {
   AppSettingsRecord,
   AuditLogRecord,
@@ -1012,13 +1013,31 @@ const RETIRED_CARD_TEMPLATE_IDS = new Set(['belongings-helmet-accident-sos']);
 
 function hydrateTemplateWithDefaults(rec: CardTemplateRecord): CardTemplateRecord {
   const def = DEFAULT_CARD_TEMPLATES.find((d) => d.templateId === rec.templateId);
-  if (!def) return rec;
+  const baseFront = rec.frontSpec || def?.frontSpec;
+  const baseBack = rec.backSpec || def?.backSpec;
+  const hasLegacyGoldEmblems =
+    rec.templateId === 'gold-obsidian-split' &&
+    Boolean(rec.frontSpec?.shapes?.some((s) => s.id === 's-emblem-a' || s.id === 's-emblem-b'));
+
+  if (!def) {
+    return {
+      ...rec,
+      frontSpec: normalizeSideElementLayout(baseFront, 'landscape'),
+      backSpec: normalizeSideElementLayout(baseBack, 'landscape'),
+    };
+  }
   return {
     ...rec,
     designTier: rec.designTier || def.designTier,
     pricingMode: rec.pricingMode || def.pricingMode,
     packNote: rec.packNote || def.packNote,
     tagKeywords: rec.tagKeywords || def.tagKeywords,
+    frontSpec: hasLegacyGoldEmblems
+      ? def.frontSpec
+      : normalizeSideElementLayout(baseFront, 'landscape'),
+    backSpec: hasLegacyGoldEmblems
+      ? def.backSpec
+      : normalizeSideElementLayout(baseBack, 'landscape'),
   };
 }
 

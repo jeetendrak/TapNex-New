@@ -38,6 +38,13 @@ import {
   ArrowUpToLine,
   ArrowDownToLine,
   AlignVerticalJustifyCenter,
+  AlignHorizontalDistributeCenter,
+  AlignVerticalDistributeCenter,
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  CheckSquare,
+  Building2,
+  Move,
   Palette,
   Star,
   X,
@@ -48,11 +55,16 @@ import { CardDesignPreviewModal } from '../../components/CardDesignPreviewModal'
 import { ColorPaletteField } from '../../components/ColorPaletteField';
 import { FulfilmentTimeline } from '../../components/FulfilmentTimeline';
 import {
+  adaptSideForOrientation,
   alignTargetsOnSide,
   applyElementSnapshot,
+  applyTargetPositionsOnSide,
   areElementSnapshotsEqual,
+  centerGroupOnSide,
   computeSnapAndGuidelines,
+  distributeTargetsOnSide,
   extractElementSnapshot,
+  getAllSideTargets,
   getElementHistoryKey,
   isSameTarget,
   mmToTrimHeightPct,
@@ -203,6 +215,7 @@ export const CustomerCardStudioPage: React.FC = () => {
   const [frontDesign, setFrontDesign] = useState<CardSideDesign>(() => cloneSide(DEFAULT_STARTER_TEMPLATE.frontSpec));
   const [backDesign, setBackDesign] = useState<CardSideDesign>(() => cloneSide(DEFAULT_STARTER_TEMPLATE.backSpec));
   const [selectedTargets, setSelectedTargets] = useState<CardCanvasTarget[]>([]);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [guidelines, setGuidelines] = useState<{ vertical: number[]; horizontal: number[] }>({
     vertical: [],
     horizontal: [],
@@ -221,6 +234,10 @@ export const CustomerCardStudioPage: React.FC = () => {
   const elementHistoryRef = useRef<Record<string, CardElementSnapshot[]>>({});
   const customInitialSnapshotsRef = useRef<Record<string, CardElementSnapshot>>({});
   const lastGestureRef = useRef<{ key: string; ts: number } | null>(null);
+  const orientationCacheRef = useRef<{
+    landscape?: { front: CardSideDesign; back: CardSideDesign };
+    vertical?: { front: CardSideDesign; back: CardSideDesign };
+  }>({});
   const hiddenProfileElementsRef = useRef<{
     front: { elements: CardTextElement[]; showAvatar: boolean };
     back: { elements: CardTextElement[]; showAvatar: boolean };
@@ -313,9 +330,21 @@ export const CustomerCardStudioPage: React.FC = () => {
     } else {
       const firstTpl = defaultFallback;
       setSelectedTpl(firstTpl);
+      setOrientation('landscape');
       setCardTechnology(firstTpl.frontSpec.showNfcIcon ? 'qr_smart' : 'qr_only');
-      const initialFront = populateSideWithProfileInfo(firstTpl.frontSpec, effInfo);
-      const initialBack = populateSideWithProfileInfo(firstTpl.backSpec, effInfo);
+      const initialFront = populateSideWithProfileInfo(firstTpl.frontSpec, effInfo, 'landscape');
+      const initialBack = populateSideWithProfileInfo(firstTpl.backSpec, effInfo, 'landscape');
+      orientationCacheRef.current = {
+        landscape: { front: initialFront, back: initialBack },
+        ...(firstTpl.supportsVertical
+          ? {
+              vertical: {
+                front: adaptSideForOrientation(initialFront, 'vertical', 'landscape'),
+                back: adaptSideForOrientation(initialBack, 'vertical', 'landscape'),
+              },
+            }
+          : {}),
+      };
       setFrontDesign(initialFront);
       setBackDesign(initialBack);
       setSelectedTarget(null);
@@ -372,6 +401,14 @@ export const CustomerCardStudioPage: React.FC = () => {
         avatarSizeMm: prev.avatarSizeMm || 15,
       };
     });
+    setBackDesign((prev) => {
+      if (!prev.showAvatar && !prev.avatarDataUrl) return prev;
+      return {
+        ...prev,
+        avatarDataUrl: prev.avatarDataUrl || profilePhoto,
+        avatarSizeMm: prev.avatarSizeMm || 15,
+      };
+    });
   }, [selectedProfile]);
 
   const activeStudioProfileType: ProfileType = selectedProfile?.profileType || 'adult';
@@ -413,22 +450,40 @@ export const CustomerCardStudioPage: React.FC = () => {
 
   const applyTemplate = (tpl: CardTemplateRecord, enterCustomMode = false) => {
     setSelectedTpl(tpl);
-    const nextFrontRaw = populateSideWithProfileInfo(tpl.frontSpec, effectiveProfileInfo);
-    const nextFront: CardSideDesign =
+    const nextOrientation: 'landscape' | 'vertical' =
+      !tpl.supportsVertical && orientation === 'vertical' ? 'landscape' : orientation;
+    if (nextOrientation !== orientation) {
+      setOrientation(nextOrientation);
+    }
+
+    const landscapeFrontRaw = populateSideWithProfileInfo(tpl.frontSpec, effectiveProfileInfo, 'landscape');
+    const landscapeFront: CardSideDesign =
       tpl.pricingMode === 'fixed_pack'
-        ? nextFrontRaw
+        ? landscapeFrontRaw
         : {
-            ...nextFrontRaw,
+            ...landscapeFrontRaw,
             showNfcIcon: cardTechnology === 'qr_smart',
           };
-    const nextBack = populateSideWithProfileInfo(tpl.backSpec, effectiveProfileInfo);
+    const landscapeBack = populateSideWithProfileInfo(tpl.backSpec, effectiveProfileInfo, 'landscape');
+    const verticalFront = tpl.supportsVertical
+      ? adaptSideForOrientation(landscapeFront, 'vertical', 'landscape')
+      : landscapeFront;
+    const verticalBack = tpl.supportsVertical
+      ? adaptSideForOrientation(landscapeBack, 'vertical', 'landscape')
+      : landscapeBack;
+
+    orientationCacheRef.current = {
+      landscape: { front: landscapeFront, back: landscapeBack },
+      ...(tpl.supportsVertical ? { vertical: { front: verticalFront, back: verticalBack } } : {}),
+    };
+
+    const nextFront = nextOrientation === 'vertical' ? verticalFront : landscapeFront;
+    const nextBack = nextOrientation === 'vertical' ? verticalBack : landscapeBack;
+
     setFrontDesign(nextFront);
     setBackDesign(nextBack);
     if (tpl.pricingMode === 'fixed_pack') {
       setCardTechnology('qr_only');
-    }
-    if (!tpl.supportsVertical && orientation === 'vertical') {
-      setOrientation('landscape');
     }
     if (enterCustomMode) {
       setMode('custom');
@@ -443,6 +498,33 @@ export const CustomerCardStudioPage: React.FC = () => {
     clearAllElementHistory();
   };
 
+  const handleChangeOrientation = (nextOrientation: 'landscape' | 'vertical') => {
+    if (nextOrientation === orientation) return;
+    const cachedTarget = orientationCacheRef.current[nextOrientation];
+    const cachedCurrent = orientationCacheRef.current[orientation];
+    const isUnmodifiedFromCache =
+      Boolean(cachedCurrent) &&
+      JSON.stringify(frontDesign) === JSON.stringify(cachedCurrent!.front) &&
+      JSON.stringify(backDesign) === JSON.stringify(cachedCurrent!.back);
+
+    orientationCacheRef.current[orientation] = { front: frontDesign, back: backDesign };
+
+    if (isUnmodifiedFromCache && cachedTarget) {
+      setFrontDesign(cachedTarget.front);
+      setBackDesign(cachedTarget.back);
+    } else {
+      const nextFront = adaptSideForOrientation(frontDesign, nextOrientation, orientation);
+      const nextBack = adaptSideForOrientation(backDesign, nextOrientation, orientation);
+      orientationCacheRef.current[nextOrientation] = { front: nextFront, back: nextBack };
+      setFrontDesign(nextFront);
+      setBackDesign(nextBack);
+    }
+
+    setOrientation(nextOrientation);
+    setSelectedTarget(null);
+    setEditingTextId(null);
+  };
+
   const handleLoadDefaultSettings = () => {
     const defaultFallback = templates.find((t) => t.isDefault) || templates[0] || BLANK_CARD_TEMPLATE;
     const baseTpl =
@@ -450,8 +532,9 @@ export const CustomerCardStudioPage: React.FC = () => {
       DEFAULT_CARD_TEMPLATES.find((t) => t.templateId === selectedTpl.templateId) ||
       (selectedTpl.templateId === BLANK_CARD_TEMPLATE.templateId ? BLANK_CARD_TEMPLATE : null) ||
       defaultFallback;
-    const nextFront = populateSideWithProfileInfo(baseTpl.frontSpec, effectiveProfileInfo);
-    const nextBack = populateSideWithProfileInfo(baseTpl.backSpec, effectiveProfileInfo);
+    const nextFront = populateSideWithProfileInfo(baseTpl.frontSpec, effectiveProfileInfo, 'landscape');
+    const nextBack = populateSideWithProfileInfo(baseTpl.backSpec, effectiveProfileInfo, 'landscape');
+    orientationCacheRef.current = { landscape: { front: nextFront, back: nextBack } };
     setFrontDesign(nextFront);
     setBackDesign(nextBack);
     setOrientation('landscape');
@@ -604,11 +687,6 @@ export const CustomerCardStudioPage: React.FC = () => {
     setCurrentSide({ ...currentSide, ...patch });
   };
 
-  const updateLogoSide = (patch: Partial<CardSideDesign>, continuous = false) => {
-    pushElementUndo(activeSide, { kind: 'logo' }, currentSide, continuous);
-    setCurrentSide({ ...currentSide, ...patch });
-  };
-
   const updateQrSide = (patch: Partial<CardSideDesign>, continuous = false) => {
     pushElementUndo(activeSide, { kind: 'qr' }, currentSide, continuous);
     setCurrentSide({ ...currentSide, ...patch });
@@ -669,6 +747,86 @@ export const CustomerCardStudioPage: React.FC = () => {
       logoX: Number((currentSide.logoX + (oldW - newW) / 2).toFixed(2)),
       logoY: Number((currentSide.logoY + (oldH - newH) / 2).toFixed(2)),
     });
+  };
+
+  const resizeLogoHeightMm = (nextMm: number | undefined) => {
+    pushElementUndo(activeSide, { kind: 'logo' }, currentSide, true);
+    setCurrentSide({ ...currentSide, logoHeightMm: nextMm });
+  };
+
+  const handleResizeLogoFromCorner = (patch: {
+    logoX: number;
+    logoY: number;
+    logoWidthMm: number;
+    logoHeightMm: number;
+  }) => {
+    pushElementUndo(activeSide, { kind: 'logo' }, currentSide, true);
+    setCurrentSide({
+      ...currentSide,
+      logoX: patch.logoX,
+      logoY: patch.logoY,
+      logoWidthMm: patch.logoWidthMm,
+      logoHeightMm: patch.logoHeightMm,
+    });
+  };
+
+  const handleLogoUploadForSide = async (
+    targetSide: 'front' | 'back',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    if (f.size > 5 * 1024 * 1024) {
+      notify('Logo too large', 'Please upload a PNG/JPG/SVG logo under 5 MB.', 'error');
+      return;
+    }
+    try {
+      const dataUrl = await compressImageFileToDataUrl(f, {
+        maxWidth: 480,
+        maxHeight: 480,
+        maxChars: 140_000,
+        preserveAlpha: true,
+      });
+      const sourceSide = getSideByName(targetSide);
+      pushElementUndo(targetSide, { kind: 'logo' }, sourceSide, false);
+      const patch: Partial<CardSideDesign> = {
+        logoDataUrl: dataUrl,
+        logoHeightMm: undefined,
+        logoWidthMm: sourceSide.logoWidthMm || 14,
+        logoX: sourceSide.logoX ?? 8,
+        logoY: sourceSide.logoY ?? 12,
+      };
+      if (targetSide === 'front') {
+        setFrontDesign((prev) => ({ ...prev, ...patch }));
+      } else {
+        setBackDesign((prev) => ({ ...prev, ...patch }));
+      }
+      setActiveSide(targetSide);
+      setMode('custom');
+      setCustomizeTab('media');
+      setSelectedTarget({ kind: 'logo' });
+      notify(
+        `${targetSide === 'front' ? 'Front' : 'Back'} logo uploaded`,
+        'Drag on card to position or drag its corners to set width & height.',
+        'success'
+      );
+    } catch {
+      notify('Logo upload failed', 'Could not read logo image.', 'error');
+    }
+  };
+
+  const handleRemoveLogoForSide = (targetSide: 'front' | 'back') => {
+    const sourceSide = getSideByName(targetSide);
+    pushElementUndo(targetSide, { kind: 'logo' }, sourceSide, false);
+    if (targetSide === 'front') {
+      setFrontDesign((prev) => ({ ...prev, logoDataUrl: '', logoHeightMm: undefined }));
+    } else {
+      setBackDesign((prev) => ({ ...prev, logoDataUrl: '', logoHeightMm: undefined }));
+    }
+    if (activeSide === targetSide && selectedTarget?.kind === 'logo') {
+      setSelectedTarget(null);
+    }
   };
 
   const selectedEl = currentSide.elements.find((e) => e.id === selectedElementId) || null;
@@ -810,6 +968,14 @@ export const CustomerCardStudioPage: React.FC = () => {
     }
   };
 
+  const handleCanvasMoveGroup = (
+    updates: Array<{ target: CardCanvasTarget; xPct: number; yPct: number }>
+  ) => {
+    updates.forEach((u) => pushElementUndo(activeSide, u.target, currentSide, true));
+    setGuidelines({ vertical: [], horizontal: [] });
+    setCurrentSide(applyTargetPositionsOnSide(currentSide, updates));
+  };
+
   // Keyboard arrow key movement (normal = 1%, Ctrl/Cmd = 1 point / 0.25% precision nudge)
   useEffect(() => {
     if (mode !== 'custom' || selectedTargets.length === 0 || editingTextId || previewModalOpen || photoCropSource) {
@@ -852,6 +1018,25 @@ export const CustomerCardStudioPage: React.FC = () => {
     if (selectedTargets.length === 0) return;
     selectedTargets.forEach((t) => pushElementUndo(activeSide, t, currentSide, false));
     setCurrentSide(alignTargetsOnSide(currentSide, selectedTargets, action, orientation));
+  };
+
+  const handleDistributeSelected = (axis: 'horizontal' | 'vertical') => {
+    if (selectedTargets.length < 3) return;
+    selectedTargets.forEach((t) => pushElementUndo(activeSide, t, currentSide, false));
+    setCurrentSide(distributeTargetsOnSide(currentSide, selectedTargets, axis, orientation));
+  };
+
+  const handleCenterGroupOnCard = (axis: 'horizontal' | 'vertical') => {
+    if (selectedTargets.length === 0) return;
+    selectedTargets.forEach((t) => pushElementUndo(activeSide, t, currentSide, false));
+    setCurrentSide(centerGroupOnSide(currentSide, selectedTargets, axis, orientation));
+  };
+
+  const handleSelectAllOnSide = () => {
+    const allTargets = getAllSideTargets(currentSide);
+    if (allTargets.length === 0) return;
+    setMode('custom');
+    setSelectedTargets(allTargets);
   };
 
   const handleStartBlankCard = () => {
@@ -907,7 +1092,11 @@ export const CustomerCardStudioPage: React.FC = () => {
 
   const addTextElement = (initialText = 'Double-click to edit', startInlineEdit = true) => {
     const id = `txt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const slot = getNextCleanCardTextSlot(currentSide);
+    const slot = getNextCleanCardTextSlot(currentSide, orientation);
+    const matchedFont =
+      currentSide.elements[1]?.fontFamily ||
+      currentSide.elements[0]?.fontFamily ||
+      'Plus Jakarta Sans';
     const newEl: CardTextElement = {
       id,
       text: initialText,
@@ -915,12 +1104,12 @@ export const CustomerCardStudioPage: React.FC = () => {
       yPct: slot.yPct,
       maxWidthPct: slot.maxWidthPct,
       fontSizePt: 9,
-      fontFamily: 'Plus Jakarta Sans',
+      fontFamily: matchedFont,
       fontWeight: 'normal',
       fontStyle: 'normal',
       textDecoration: 'none',
-      color: getDefaultContrastColor(),
-      align: 'left',
+      color: slot.suggestedColor || getDefaultContrastColor(),
+      align: slot.align,
     };
     customInitialSnapshotsRef.current[getElementHistoryKey(activeSide, { kind: 'text', id })] = {
       kind: 'text',
@@ -1081,7 +1270,11 @@ export const CustomerCardStudioPage: React.FC = () => {
   const backFieldCount = allProfileFieldOptions.filter((o) => isFieldOnSide(backDesign, o)).length;
 
   const createFieldElementForSide = (sideSpec: CardSideDesign, opt: ProfileCardFieldOption, indexSuffix = 0): CardTextElement => {
-    const slot = getNextCleanCardTextSlot(sideSpec);
+    const slot = getNextCleanCardTextSlot(sideSpec, orientation);
+    const matchedFont =
+      sideSpec.elements[1]?.fontFamily ||
+      sideSpec.elements[0]?.fontFamily ||
+      'Plus Jakarta Sans';
     const materializedText = opt.previewValue.trim()
       ? opt.key.startsWith('cf_')
         ? opt.insertText
@@ -1095,12 +1288,12 @@ export const CustomerCardStudioPage: React.FC = () => {
       yPct: slot.yPct,
       maxWidthPct: slot.maxWidthPct,
       fontSizePt: opt.defaultFontSizePt,
-      fontFamily: 'Plus Jakarta Sans',
+      fontFamily: matchedFont,
       fontWeight: opt.defaultBold ? 'bold' : 'normal',
       fontStyle: 'normal',
       textDecoration: 'none',
-      color: getDefaultContrastColor(),
-      align: 'left',
+      color: slot.suggestedColor || getDefaultContrastColor(),
+      align: slot.align,
     };
   };
 
@@ -1721,7 +1914,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                   <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
                     <button
                       type="button"
-                      onClick={() => setOrientation('landscape')}
+                      onClick={() => handleChangeOrientation('landscape')}
                       className={`px-2.5 py-1 text-xs font-medium rounded ${
                         orientation === 'landscape' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                       }`}
@@ -1730,7 +1923,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setOrientation('vertical')}
+                      onClick={() => handleChangeOrientation('vertical')}
                       className={`px-2.5 py-1 text-xs font-medium rounded ${
                         orientation === 'vertical' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                       }`}
@@ -1761,8 +1954,11 @@ export const CustomerCardStudioPage: React.FC = () => {
                 editResolvedText
                 selectedTarget={selectedTarget}
                 selectedTargets={selectedTargets}
+                multiSelectMode={multiSelectMode}
                 onSelectTarget={handleSelectTarget}
                 onMoveItem={handleCanvasMove}
+                onMoveGroup={handleCanvasMoveGroup}
+                onResizeLogo={handleResizeLogoFromCorner}
                 onDragEnd={() => {
                   lastGestureRef.current = null;
                   setGuidelines({ vertical: [], horizontal: [] });
@@ -1773,54 +1969,144 @@ export const CustomerCardStudioPage: React.FC = () => {
                 onUpdateTextValue={updateElementTextById}
               />
 
-              {/* Multi-Select & Alignment Toolbar */}
-              {mode === 'custom' && selectedTargets.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-[#E9E4F5] shadow-2xs">
-                  <div className="flex items-center gap-2 text-[11px] text-slate-600">
+              {/* Multi-Select & Group Alignment Toolbar */}
+              <div
+                className={`flex flex-col gap-2 px-3 py-2.5 rounded-xl border shadow-2xs transition-colors ${
+                  selectedTargets.length >= 2
+                    ? 'bg-[#F3EEFF]/80 border-[#C4B5FD]'
+                    : 'bg-white border-[#E9E4F5]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
                     <span className="font-bold text-[#18142C]">
-                      {selectedTargets.length} selected
+                      {selectedTargets.length >= 2
+                        ? `Group Align (${selectedTargets.length} selected)`
+                        : selectedTargets.length === 1
+                        ? '1 selected (Align to Card)'
+                        : 'Select elements to align'}
                     </span>
-                    <span className="hidden sm:inline text-slate-400">
-                      · Shift/Ctrl+Click multi-select · Arrows move (Ctrl+Arrow 1pt)
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('custom');
+                        setMultiSelectMode((v) => !v);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-semibold transition-colors ${
+                        multiSelectMode
+                          ? 'bg-[#7C3AED] text-white border-[#7C3AED]'
+                          : 'bg-[#FAF9FE] text-slate-700 border-[#E9E4F5] hover:border-[#C4B5FD]'
+                      }`}
+                      title="Toggle click-to-add multi-select without holding Shift"
+                    >
+                      <CheckSquare className="h-3 w-3" />
+                      <span>{multiSelectMode ? 'Group Select: ON' : 'Group Select'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSelectAllOnSide}
+                      className="px-2 py-1 rounded-md border border-[#E9E4F5] bg-[#FAF9FE] text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      title="Select all elements on the current card side"
+                    >
+                      Select All
+                    </button>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {(
-                      [
-                        { action: 'left', title: 'Align Left', icon: <AlignLeft className="h-3.5 w-3.5" /> },
-                        { action: 'center', title: 'Align Center (Horizontal)', icon: <AlignCenter className="h-3.5 w-3.5" /> },
-                        { action: 'right', title: 'Align Right', icon: <AlignRight className="h-3.5 w-3.5" /> },
-                        { action: 'top', title: 'Align Top', icon: <ArrowUpToLine className="h-3.5 w-3.5" /> },
-                        { action: 'middle', title: 'Align Middle (Vertical)', icon: <AlignVerticalJustifyCenter className="h-3.5 w-3.5" /> },
-                        { action: 'bottom', title: 'Align Bottom', icon: <ArrowDownToLine className="h-3.5 w-3.5" /> },
-                      ] as const
-                    ).map((btn) => (
-                      <button
-                        key={btn.action}
-                        type="button"
-                        onClick={() => handleAlignSelected(btn.action)}
-                        title={btn.title}
-                        className="p-1.5 rounded-lg border border-[#E9E4F5] bg-[#FAF9FE] hover:bg-[#7C3AED] hover:text-white hover:border-[#7C3AED] text-slate-700 transition-colors"
-                      >
-                        {btn.icon}
-                      </button>
-                    ))}
-                    {selectedTargets.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedTarget(null)}
-                        className="ml-1 px-2 py-1 rounded-lg border border-[#E9E4F5] text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
-                      >
-                        Clear
-                      </button>
-                    )}
-                  </div>
+
+                  {selectedTargets.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      {(
+                        [
+                          { action: 'left', title: selectedTargets.length >= 2 ? 'Group Align Left' : 'Align Left to Card', icon: <AlignLeft className="h-3.5 w-3.5" /> },
+                          { action: 'center', title: selectedTargets.length >= 2 ? 'Group Align Center (Horizontal)' : 'Align Center to Card', icon: <AlignCenter className="h-3.5 w-3.5" /> },
+                          { action: 'right', title: selectedTargets.length >= 2 ? 'Group Align Right' : 'Align Right to Card', icon: <AlignRight className="h-3.5 w-3.5" /> },
+                          { action: 'top', title: selectedTargets.length >= 2 ? 'Group Align Top' : 'Align Top to Card', icon: <ArrowUpToLine className="h-3.5 w-3.5" /> },
+                          { action: 'middle', title: selectedTargets.length >= 2 ? 'Group Align Middle (Vertical)' : 'Align Middle to Card', icon: <AlignVerticalJustifyCenter className="h-3.5 w-3.5" /> },
+                          { action: 'bottom', title: selectedTargets.length >= 2 ? 'Group Align Bottom' : 'Align Bottom to Card', icon: <ArrowDownToLine className="h-3.5 w-3.5" /> },
+                        ] as const
+                      ).map((btn) => (
+                        <button
+                          key={btn.action}
+                          type="button"
+                          onClick={() => handleAlignSelected(btn.action)}
+                          title={btn.title}
+                          className="p-1.5 rounded-lg border border-[#E9E4F5] bg-white hover:bg-[#7C3AED] hover:text-white hover:border-[#7C3AED] text-slate-700 transition-colors"
+                        >
+                          {btn.icon}
+                        </button>
+                      ))}
+
+                      {selectedTargets.length >= 2 && (
+                        <>
+                          <span className="mx-0.5 h-4 w-px bg-[#DDD6FE]" />
+                          <button
+                            type="button"
+                            onClick={() => handleCenterGroupOnCard('horizontal')}
+                            title="Center Entire Group Horizontally on Card"
+                            className="p-1.5 rounded-lg border border-[#C4B5FD] bg-white hover:bg-[#7C3AED] hover:text-white text-[#6D28D9] transition-colors"
+                          >
+                            <AlignCenterHorizontal className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCenterGroupOnCard('vertical')}
+                            title="Center Entire Group Vertically on Card"
+                            className="p-1.5 rounded-lg border border-[#C4B5FD] bg-white hover:bg-[#7C3AED] hover:text-white text-[#6D28D9] transition-colors"
+                          >
+                            <AlignCenterVertical className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+
+                      {selectedTargets.length >= 3 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleDistributeSelected('vertical')}
+                            title="Distribute Vertical Spacing Evenly"
+                            className="p-1.5 rounded-lg border border-[#C4B5FD] bg-white hover:bg-[#7C3AED] hover:text-white text-[#6D28D9] transition-colors"
+                          >
+                            <AlignVerticalDistributeCenter className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDistributeSelected('horizontal')}
+                            title="Distribute Horizontal Spacing Evenly"
+                            className="p-1.5 rounded-lg border border-[#C4B5FD] bg-white hover:bg-[#7C3AED] hover:text-white text-[#6D28D9] transition-colors"
+                          >
+                            <AlignHorizontalDistributeCenter className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+
+                      {selectedTargets.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedTarget(null);
+                            setMultiSelectMode(false);
+                          }}
+                          className="ml-1 px-2 py-1 rounded-lg border border-[#E9E4F5] bg-white text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
-              )}
+
+                {selectedTargets.length >= 2 && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#5B21B6]">
+                    <Move className="h-3 w-3 shrink-0" />
+                    <span>
+                      Group active: use the align buttons above to align elements together, distribute spacing evenly, or drag any selected item to move the whole group.
+                    </span>
+                  </div>
+                )}
+              </div>
 
               <p className="text-center text-[11px] text-slate-500">
-                <strong>Tip:</strong> Click to select (<strong>Shift/Ctrl+Click</strong> to multi-select) · <strong>Drag</strong> with snap guides ·{' '}
-                <strong>Arrow keys</strong> to move (<strong>Ctrl+Arrow</strong> for 1pt) · <strong>Double-click text</strong> to edit.
+                <strong>Tip:</strong> Click to select (<strong>Shift/Ctrl+Click</strong> or <strong>Group Select</strong> for multi-select) · <strong>Drag</strong> with snap guides ·{' '}
+                <strong>Drag logo corners</strong> for W &amp; H · <strong>Double-click text</strong> to edit.
               </p>
             </div>
 
@@ -2087,30 +2373,73 @@ export const CustomerCardStudioPage: React.FC = () => {
                 </div>
               </div>
             ) : selectedTarget?.kind === 'logo' ? (
-              <div className="rounded-xl border border-[#DDD6FE] bg-[#F3EEFF]/50 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-[#18142C]">Selected: Company Logo ({currentSide.logoWidthMm || 14} mm)</span>
-                  {renderElementHistoryButtons(activeSide, { kind: 'logo' }, 'company logo', true)}
+              <div className="rounded-xl border border-[#DDD6FE] bg-[#F3EEFF]/50 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-[#18142C]">
+                      Selected: {activeSide === 'front' ? 'Front' : 'Back'} Brand Logo ({currentSide.logoWidthMm || 14} mm ×{' '}
+                      {currentSide.logoHeightMm ? `${currentSide.logoHeightMm} mm` : 'Auto'})
+                    </span>
+                    {renderElementHistoryButtons(activeSide, { kind: 'logo' }, 'company logo', true)}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {currentSide.logoHeightMm && (
+                      <button
+                        type="button"
+                        onClick={() => resizeLogoHeightMm(undefined)}
+                        className="px-2.5 py-1 rounded-lg border border-[#C4B5FD] bg-white text-[11px] font-semibold text-[#7C3AED] hover:bg-[#F3EEFF]"
+                      >
+                        Reset Ratio
+                      </button>
+                    )}
+                    <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold text-slate-700 hover:bg-[#FAF9FE] cursor-pointer">
+                      <Upload className="h-3 w-3" />
+                      <span>Replace Logo</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => handleLogoUploadForSide(activeSide, e)}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveLogoForSide(activeSide)}
+                      className="px-2.5 py-1 rounded-lg border border-rose-200 bg-white text-[11px] font-semibold text-rose-600"
+                    >
+                      Remove Logo
+                    </button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="range"
-                    min={8}
-                    max={54}
-                    value={currentSide.logoWidthMm || 14}
-                    onChange={(e) => resizeLogoWidthMm(Number(e.target.value))}
-                    className="w-28"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      updateLogoSide({ logoDataUrl: '' });
-                      setSelectedTarget(null);
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white text-xs font-semibold text-rose-600"
-                  >
-                    Remove Logo
-                  </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">
+                      Width: <strong>{currentSide.logoWidthMm || 14} mm</strong>
+                    </label>
+                    <input
+                      type="range"
+                      min={4}
+                      max={orientation === 'vertical' ? 54 : 85}
+                      step={0.5}
+                      value={currentSide.logoWidthMm || 14}
+                      onChange={(e) => resizeLogoWidthMm(Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-0.5">
+                      Height: <strong>{currentSide.logoHeightMm ? `${currentSide.logoHeightMm} mm` : 'Auto (Drag corners)'}</strong>
+                    </label>
+                    <input
+                      type="range"
+                      min={4}
+                      max={orientation === 'vertical' ? 85 : 54}
+                      step={0.5}
+                      value={currentSide.logoHeightMm || Math.round((currentSide.logoWidthMm || 14) * 0.65)}
+                      onChange={(e) => resizeLogoHeightMm(Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
                 </div>
               </div>
             ) : selectedTarget?.kind === 'qr' ? (
@@ -2314,6 +2643,64 @@ export const CustomerCardStudioPage: React.FC = () => {
                 </label>
               </div>
 
+              {/* Dedicated Front & Back Brand Logo Upload Strip (Apart from Profile Photo) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(['front', 'back'] as const).map((sideKey) => {
+                  const sideData = sideKey === 'front' ? frontDesign : backDesign;
+                  const sideLabel = sideKey === 'front' ? 'Front Logo' : 'Back Logo';
+                  return (
+                    <div
+                      key={sideKey}
+                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
+                        sideData.logoDataUrl
+                          ? 'bg-white border-[#C4B5FD] text-[#18142C]'
+                          : 'bg-white/60 border-[#E9E4F5] text-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {sideData.logoDataUrl ? (
+                          <img
+                            src={sideData.logoDataUrl}
+                            alt={sideLabel}
+                            className="w-6 h-6 rounded object-contain bg-slate-100 border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <Building2 className="w-4 h-4 text-[#7C3AED] shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-semibold truncate">{sideLabel}</div>
+                          <div className="text-[10px] text-slate-500 truncate">
+                            {sideData.logoDataUrl ? 'Uploaded · Separate from photo' : 'Optional brand logo'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <label className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-[#FAF9FE] text-[11px] font-semibold text-slate-700 cursor-pointer">
+                          <Upload className="h-3 w-3" />
+                          <span>{sideData.logoDataUrl ? 'Replace' : 'Upload'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => handleLogoUploadForSide(sideKey, e)}
+                          />
+                        </label>
+                        {sideData.logoDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveLogoForSide(sideKey)}
+                            className="p-1 rounded-md border border-rose-200 bg-white text-rose-600 hover:bg-rose-50"
+                            title={`Remove ${sideLabel}`}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
               {/* Selectable Profile Fields Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-60 overflow-y-auto pr-1">
                 {allProfileFieldOptions.map((opt) => {
@@ -2493,6 +2880,33 @@ export const CustomerCardStudioPage: React.FC = () => {
                         onChange={(e) => handleSideDesignUpload('back', e)}
                       />
                     </label>
+                  </div>
+                  <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-700">
+                      Upload Brand Logo (Front &amp; Back — Separate from Profile Photo)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold cursor-pointer hover:bg-slate-50">
+                        <Building2 className="h-3.5 w-3.5 text-[#7C3AED]" />
+                        <span>{frontDesign.logoDataUrl ? 'Replace Front Logo' : 'Upload Front Logo'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => handleLogoUploadForSide('front', e)}
+                        />
+                      </label>
+                      <label className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold cursor-pointer hover:bg-slate-50">
+                        <Building2 className="h-3.5 w-3.5 text-[#7C3AED]" />
+                        <span>{backDesign.logoDataUrl ? 'Replace Back Logo' : 'Upload Back Logo'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => handleLogoUploadForSide('back', e)}
+                        />
+                      </label>
+                    </div>
                   </div>
                 </div>
                 <p className="text-xs text-slate-500">
@@ -3475,63 +3889,140 @@ export const CustomerCardStudioPage: React.FC = () => {
                       )}
                     </div>
 
-                    {/* Company / Brand Logo Settings */}
+                    {/* Company / Brand Logo Settings — Front & Back Apart from Profile Photo */}
                     <div className="p-3.5 rounded-xl border border-[#E9E4F5] bg-[#FAF9FE]/60 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[#18142C]">Company / Brand Logo</span>
+                        <div className="text-xs font-semibold text-[#18142C] flex items-center gap-1.5">
+                          <Building2 className="h-3.5 w-3.5 text-[#7C3AED]" />
+                          <span>Brand / Company Logo (Front &amp; Back — Separate from Profile Photo)</span>
+                        </div>
                         <div className="flex items-center gap-1.5">
                           {renderElementHistoryButtons(activeSide, { kind: 'logo' }, 'company logo', true)}
                         </div>
                       </div>
-                      <div className="flex flex-wrap gap-2">
-                        <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-medium cursor-pointer hover:bg-[#FAF9FE]">
-                          <Upload className="h-3.5 w-3.5" />
-                          <span>{currentSide.logoDataUrl ? 'Replace Logo' : 'Upload Logo'}</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={async (e) => {
-                              const f = e.target.files?.[0];
-                              e.target.value = '';
-                              if (!f) return;
-                              try {
-                                const dataUrl = await compressImageFileToDataUrl(f, {
-                                  maxWidth: 480,
-                                  maxHeight: 480,
-                                  maxChars: 140_000,
-                                  preserveAlpha: true,
-                                });
-                                updateLogoSide({ logoDataUrl: dataUrl });
-                              } catch {
-                                notify('Logo upload failed', 'Could not read logo image.', 'error');
-                              }
-                            }}
-                          />
-                        </label>
-                        {currentSide.logoDataUrl && (
-                          <button
-                            type="button"
-                            onClick={() => updateLogoSide({ logoDataUrl: '' })}
-                            className="px-2.5 py-1.5 bg-white border border-rose-200 text-rose-600 rounded-lg text-xs font-medium"
-                          >
-                            Remove Logo
-                          </button>
-                        )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {(['front', 'back'] as const).map((sideKey) => {
+                          const sideData = sideKey === 'front' ? frontDesign : backDesign;
+                          const isCurrent = activeSide === sideKey;
+                          return (
+                            <div
+                              key={sideKey}
+                              className={`p-2.5 rounded-lg border space-y-2 ${
+                                isCurrent ? 'border-[#C4B5FD] bg-white' : 'border-[#E9E4F5] bg-white/75'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-[#18142C] uppercase tracking-wide">
+                                  {sideKey === 'front' ? 'Front Side Logo' : 'Back Side Logo'}
+                                </span>
+                                {sideData.logoDataUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveSide(sideKey);
+                                      setSelectedTarget({ kind: 'logo' });
+                                    }}
+                                    className="text-[10px] font-semibold text-[#7C3AED] hover:underline"
+                                  >
+                                    Select on Card
+                                  </button>
+                                )}
+                              </div>
+
+                              {sideData.logoDataUrl ? (
+                                <div className="flex items-center gap-2">
+                                  <img
+                                    src={sideData.logoDataUrl}
+                                    alt={`${sideKey} logo`}
+                                    className="w-10 h-10 rounded border border-slate-200 bg-slate-50 object-contain shrink-0"
+                                  />
+                                  <div className="flex flex-wrap gap-1.5">
+                                    <label className="inline-flex items-center gap-1 px-2 py-1 bg-white border border-slate-300 rounded-md text-[11px] font-medium cursor-pointer hover:bg-[#FAF9FE]">
+                                      <Upload className="h-3 w-3" />
+                                      <span>Replace</span>
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        className="hidden"
+                                        onChange={(e) => handleLogoUploadForSide(sideKey, e)}
+                                      />
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveLogoForSide(sideKey)}
+                                      className="px-2 py-1 bg-white border border-rose-200 text-rose-600 rounded-md text-[11px] font-medium hover:bg-rose-50"
+                                    >
+                                      Remove
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <label className="inline-flex items-center justify-center gap-1.5 w-full px-2.5 py-2 bg-white border border-dashed border-slate-300 rounded-md text-xs font-medium text-slate-700 cursor-pointer hover:bg-[#FAF9FE]">
+                                  <Upload className="h-3.5 w-3.5 text-[#7C3AED]" />
+                                  <span>Upload {sideKey === 'front' ? 'Front' : 'Back'} Logo</span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={(e) => handleLogoUploadForSide(sideKey, e)}
+                                  />
+                                </label>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
+
                       {currentSide.logoDataUrl && (
-                        <div>
-                          <label className="block text-[11px] text-slate-600">
-                            Logo Width ({currentSide.logoWidthMm || 14} mm)
-                          </label>
-                          <input
-                            type="range"
-                            min={8}
-                            max={54}
-                            value={currentSide.logoWidthMm || 14}
-                            onChange={(e) => resizeLogoWidthMm(Number(e.target.value))}
-                            className="w-full"
-                          />
+                        <div className="pt-2 border-t border-[#E9E4F5]/70 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-[#18142C]">
+                              Active ({activeSide === 'front' ? 'Front' : 'Back'}) Logo Dimensions
+                            </span>
+                            {currentSide.logoHeightMm && (
+                              <button
+                                type="button"
+                                onClick={() => resizeLogoHeightMm(undefined)}
+                                className="text-[11px] font-semibold text-[#7C3AED] hover:underline"
+                              >
+                                Reset Aspect Ratio
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-[11px] text-slate-600">
+                                Width ({currentSide.logoWidthMm || 14} mm)
+                              </label>
+                              <input
+                                type="range"
+                                min={4}
+                                max={orientation === 'vertical' ? 54 : 85}
+                                step={0.5}
+                                value={currentSide.logoWidthMm || 14}
+                                onChange={(e) => resizeLogoWidthMm(Number(e.target.value))}
+                                className="w-full"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-600">
+                                Height ({currentSide.logoHeightMm ? `${currentSide.logoHeightMm} mm` : 'Auto'})
+                              </label>
+                              <input
+                                type="range"
+                                min={4}
+                                max={orientation === 'vertical' ? 85 : 54}
+                                step={0.5}
+                                value={currentSide.logoHeightMm || Math.round((currentSide.logoWidthMm || 14) * 0.65)}
+                                onChange={(e) => resizeLogoHeightMm(Number(e.target.value))}
+                                className="w-full"
+                              />
+                            </div>
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            Tip: Click the logo on the card and drag any of its 4 cyan corner handles to set width &amp; height directly (hold Shift to keep aspect ratio).
+                          </p>
                         </div>
                       )}
                     </div>
