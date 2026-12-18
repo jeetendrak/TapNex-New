@@ -417,6 +417,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["productId", "name", "categoryId", "priceInr", "visibleOnShop", "inStock"]
+    },
+    "PrivateGatewaySecret": {
+      "title": "PrivateGatewaySecret",
+      "description": "Server-only payment gateway credentials configured by SuperAdmin via Cloud Functions.",
+      "type": "object",
+      "properties": {
+        "gatewayKey": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gateway": { "type": "string", "enum": ["razorpay", "cashfree"] },
+        "mode": { "type": "string", "enum": ["sandbox", "live"] },
+        "clientId": { "type": "string", "maxLength": 200 },
+        "clientSecret": { "type": "string", "maxLength": 400 },
+        "lastTestOk": { "type": "boolean" },
+        "lastTestMessage": { "type": "string", "maxLength": 400 },
+        "lastTestedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["gatewayKey", "gateway", "clientId", "clientSecret", "updatedAt"]
     }
   },
   "firestore": {
@@ -491,6 +510,10 @@
     "/shopProducts/{productId}": {
       "schema": { "$ref": "#/entities/ShopProduct" },
       "description": "Publicly readable shop smart tag & card products managed by Admin/SuperAdmin."
+    },
+    "/privateGatewaySecrets/{gatewayKey}": {
+      "schema": { "$ref": "#/entities/PrivateGatewaySecret" },
+      "description": "Server-only gateway App ID & Secret Key vault managed exclusively by Cloud Functions."
     }
   }
 }

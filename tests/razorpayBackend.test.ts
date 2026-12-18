@@ -316,6 +316,9 @@ interface FunctionsExports {
   createCashfreePaymentOrder: WrappedCallable;
   verifyCashfreePayment: WrappedCallable;
   cashfreeWebhook: WrappedRequest;
+  getPaymentGatewayCredentialsStatus: WrappedCallable;
+  savePaymentGatewayCredentials: WrappedCallable;
+  testPaymentGatewayConnection: WrappedCallable;
 }
 
 const FUNCTIONS_SOURCE_PATH = path.resolve(__dirname, '../functions/src/index.ts');
@@ -4164,4 +4167,119 @@ describe('Cashfree Backend Security, Pricing & Webhooks', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mockDbState.readDoc('orders', orderId)?.paymentStatus).toBe('Pending');
   });
+
+  it('restricts portal gateway credentials and live connection testing strictly to SuperAdmin and masks secrets', async () => {
+    mockDbState.seedDoc('users', 'super_uid', { uid: 'super_uid', role: 'SUPERADMIN', status: 'Active' });
+    mockDbState.seedDoc('admins', 'super_uid', { uid: 'super_uid', role: 'SUPERADMIN', active: true });
+    mockDbState.seedDoc('users', 'admin_uid', { uid: 'admin_uid', role: 'ADMIN', status: 'Active' });
+    mockDbState.seedDoc('admins', 'admin_uid', { uid: 'admin_uid', role: 'ADMIN', active: true });
+    mockDbState.seedDoc('users', 'cust_uid', { uid: 'cust_uid', role: 'USER', status: 'Active' });
+
+    await expect(
+      mod.savePaymentGatewayCredentials({
+        auth: { uid: 'admin_uid', token: { email: 'admin@tapnex.test', email_verified: true } },
+        data: {
+          gateway: 'cashfree',
+          mode: 'sandbox',
+          clientId: 'CF_PORTAL_123456',
+          clientSecret: 'cf_portal_secret_987654',
+        },
+      })
+    ).rejects.toMatchObject({ code: 'permission-denied' });
+
+    await expect(
+      mod.testPaymentGatewayConnection({
+        auth: { uid: 'cust_uid', token: { email: 'cust@tapnex.test', email_verified: true } },
+        data: { gateway: 'cashfree', mode: 'sandbox' },
+      })
+    ).rejects.toMatchObject({ code: 'permission-denied' });
+
+    const saved = await mod.savePaymentGatewayCredentials({
+      auth: { uid: 'super_uid', token: { email: 'super@tapnex.test', email_verified: true } },
+      data: {
+        gateway: 'cashfree',
+        mode: 'sandbox',
+        clientId: 'CF_PORTAL_123456',
+        clientSecret: 'cf_portal_secret_987654',
+      },
+    });
+    expect(saved.configured).toBe(true);
+    expect(saved.source).toBe('portal');
+    expect(saved.secretMasked).toBe('••••••••7654');
+    expect(JSON.stringify(saved)).not.toContain('cf_portal_secret_987654');
+
+    const status = await mod.getPaymentGatewayCredentialsStatus({
+      auth: { uid: 'super_uid', token: { email: 'super@tapnex.test', email_verified: true } },
+      data: {},
+    });
+    expect((status.cashfree_sandbox as Record<string, unknown>).source).toBe('portal');
+    expect(JSON.stringify(status)).not.toContain('cf_portal_secret_987654');
+
+    // Simulate Cashfree sandbox API responding 404 order_not_found after passing header auth
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe('https://sandbox.cashfree.com/pg/orders/tapnex_conn_probe_check');
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['x-client-id']).toBe('CF_PORTAL_123456');
+      expect(headers['x-client-secret']).toBe('cf_portal_secret_987654');
+      return new Response(
+        JSON.stringify({ code: 'order_not_found', message: 'Order does not exist' }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const passRes = await mod.testPaymentGatewayConnection({
+      auth: { uid: 'super_uid', token: { email: 'super@tapnex.test', email_verified: true } },
+      data: { gateway: 'cashfree', mode: 'sandbox' },
+    });
+    expect(passRes.ok).toBe(true);
+    expect(mockDbState.readDoc('privateGatewaySecrets', 'cashfree_sandbox')?.lastTestOk).toBe(true);
+
+    // Simulate 401 invalid Razorpay key test
+    globalThis.fetch = vi.fn(async (url: string) => {
+      expect(url).toBe('https://api.razorpay.com/v1/orders?count=1');
+      return new Response(
+        JSON.stringify({ error: { description: 'Authentication failed' } }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const failRes = await mod.testPaymentGatewayConnection({
+      auth: { uid: 'super_uid', token: { email: 'super@tapnex.test', email_verified: true } },
+      data: {
+        gateway: 'razorpay',
+        clientId: 'rzp_test_wrong123',
+        clientSecret: 'wrong_secret_123',
+      },
+    });
+    expect(failRes.ok).toBe(false);
+    expect(String(failRes.message)).toContain('401');
+
+    // Verify checkout uses portal-stored Cashfree credentials when Secret Manager env vars are unset
+    delete process.env.CASHFREE_SANDBOX_CLIENT_ID;
+    delete process.env.CASHFREE_SANDBOX_CLIENT_SECRET;
+    seedCashfreeStudioOrder('cf_portal_vault_order', 'sandbox', true);
+    globalThis.fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['x-client-id']).toBe('CF_PORTAL_123456');
+      expect(headers['x-client-secret']).toBe('cf_portal_secret_987654');
+      return new Response(
+        JSON.stringify({
+          cf_order_id: 'cf_ord_portal_1',
+          order_id: 'cf_portal_vault_order',
+          order_amount: CF_AMOUNT_INR,
+          order_currency: 'INR',
+          order_status: 'ACTIVE',
+          payment_session_id: 'session_portal_1',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const checkoutRes = await mod.createCashfreePaymentOrder({
+      auth: { uid: 'cashfree_user' },
+      data: { orderId: 'cf_portal_vault_order' },
+    });
+    expect(checkoutRes.paymentSessionId).toBe('session_portal_1');
+  });
 });
+

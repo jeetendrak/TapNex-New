@@ -296,14 +296,25 @@ export const PublicProfilePage: React.FC = () => {
             <h1 className="mt-2 font-display text-2xl font-bold text-[#18142C]">
               {info.fullName || `@${profile.slug}`}
             </h1>
-            {profileType === 'adult' && (info.jobTitle || info.companyName) && (
-              <p className="mt-1 text-sm font-medium text-slate-600">
-                {[info.jobTitle, info.companyName].filter(Boolean).join(' · ')}
-              </p>
-            )}
-            {profileType === 'adult' && info.businessCategory && (
-              <p className="mt-0.5 text-xs text-slate-500">{info.businessCategory}</p>
-            )}
+            {profileType === 'adult' && (() => {
+              const cleanJob = (info.jobTitle || '').trim();
+              const cleanCompany = (info.companyName || '').trim();
+              const cleanCategory = (info.businessCategory || '').trim();
+              const showCompany =
+                Boolean(cleanCompany) &&
+                (!cleanCategory || cleanCompany.toLowerCase() !== cleanCategory.toLowerCase());
+              const subtitle = [cleanJob, showCompany ? cleanCompany : ''].filter(Boolean).join(' · ');
+              return (
+                <>
+                  {subtitle && (
+                    <p className="mt-1 text-sm font-medium text-slate-600">{subtitle}</p>
+                  )}
+                  {cleanCategory && (
+                    <p className="mt-1 text-xs font-bold text-[#18142C]">{cleanCategory}</p>
+                  )}
+                </>
+              );
+            })()}
             {profileType === 'kids' && (info.schoolOrClass || info.bloodGroup) && (
               <p className="mt-1 text-sm font-medium text-slate-600">
                 {[info.schoolOrClass, info.bloodGroup ? `Blood Group: ${info.bloodGroup}` : ''].filter(Boolean).join(' · ')}

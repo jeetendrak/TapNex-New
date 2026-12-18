@@ -676,5 +676,10 @@ service cloud.firestore {
       allow create, update: if isValidId(productId) && isAdmin() && isValidShopProduct(incoming());
       allow delete: if isValidId(productId) && isAdmin();
     }
+
+    // 19. Private Gateway Credentials (Strictly Server-Only via Cloud Functions Admin SDK)
+    match /privateGatewaySecrets/{gatewayKey} {
+      allow read, write: if false;
+    }
   }
 }

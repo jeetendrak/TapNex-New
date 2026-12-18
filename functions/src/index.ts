@@ -639,6 +639,38 @@ function requireRazorpayApiCredentials(): { keyId: string; keySecret: string } {
   return { keyId, keySecret };
 }
 
+function maskGatewayClientId(raw: string): string {
+  const val = raw.trim();
+  if (!val) return '';
+  if (val.length <= 4) return '••••';
+  if (val.length <= 10) return `${val.slice(0, 2)}••••${val.slice(-2)}`;
+  return `${val.slice(0, 6)}••••${val.slice(-4)}`;
+}
+
+function maskGatewaySecret(raw: string): string {
+  const val = raw.trim();
+  if (!val) return '';
+  return `••••••••${val.slice(-4)}`;
+}
+
+async function resolvePortalOrSecretRazorpayCredentials(): Promise<{
+  keyId: string;
+  keySecret: string;
+  source: 'portal' | 'secret_manager';
+}> {
+  const docSnap = await db.collection('privateGatewaySecrets').doc('razorpay').get();
+  if (docSnap.exists) {
+    const data = (docSnap.data() || {}) as Record<string, unknown>;
+    const keyId = typeof data.clientId === 'string' ? data.clientId.trim() : '';
+    const keySecret = typeof data.clientSecret === 'string' ? data.clientSecret.trim() : '';
+    if (keyId && keySecret) {
+      return { keyId, keySecret, source: 'portal' };
+    }
+  }
+  const fallback = requireRazorpayApiCredentials();
+  return { ...fallback, source: 'secret_manager' };
+}
+
 function razorpayBasicAuthHeader(keyId: string, keySecret: string): string {
   return `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`;
 }
@@ -1065,6 +1097,24 @@ function requireCashfreeApiCredentials(mode: 'sandbox' | 'live'): { clientId: st
   return { clientId, clientSecret };
 }
 
+async function resolvePortalOrSecretCashfreeCredentials(mode: 'sandbox' | 'live'): Promise<{
+  clientId: string;
+  clientSecret: string;
+  source: 'portal' | 'secret_manager';
+}> {
+  const docSnap = await db.collection('privateGatewaySecrets').doc(`cashfree_${mode}`).get();
+  if (docSnap.exists) {
+    const data = (docSnap.data() || {}) as Record<string, unknown>;
+    const clientId = typeof data.clientId === 'string' ? data.clientId.trim() : '';
+    const clientSecret = typeof data.clientSecret === 'string' ? data.clientSecret.trim() : '';
+    if (clientId && clientSecret) {
+      return { clientId, clientSecret, source: 'portal' };
+    }
+  }
+  const fallback = requireCashfreeApiCredentials(mode);
+  return { ...fallback, source: 'secret_manager' };
+}
+
 function cashfreeApiBaseUrl(mode: 'sandbox' | 'live'): string {
   return mode === 'live' ? CASHFREE_LIVE_API_BASE_URL : CASHFREE_SANDBOX_API_BASE_URL;
 }
@@ -1242,7 +1292,7 @@ async function verifyCashfreeOrderPayment(params: {
     throw new HttpsError('failed-precondition', 'TapNex order currency must be INR.');
   }
 
-  const credentials = requireCashfreeApiCredentials(mode);
+  const credentials = await resolvePortalOrSecretCashfreeCredentials(mode);
   const [cashfreeOrder, payments] = await Promise.all([
     fetchCashfreeOrder(gatewayOrderId, mode, credentials.clientId, credentials.clientSecret),
     fetchCashfreePaymentsForOrder(gatewayOrderId, mode, credentials.clientId, credentials.clientSecret),
@@ -1778,7 +1828,7 @@ export const createCashfreePaymentOrder = onCall(
     const pricing = await computeAuthoritativeOrderPricing(orderId, orderData, uid, 'cashfree');
     const mode = pricing.gatewayMode || 'sandbox';
     const gateway = `cashfree_${mode}` as PaymentGatewayMode;
-    const credentials = requireCashfreeApiCredentials(mode);
+    const credentials = await resolvePortalOrSecretCashfreeCredentials(mode);
     const customerDetails = getCashfreeCustomerDetails(orderData, uid);
     const attemptId = crypto.randomUUID();
     const idempotencyKey = crypto.randomUUID();
@@ -2068,9 +2118,19 @@ export const cashfreeWebhook = onRequest(
       return;
     }
     const signaturePayload = `${timestamp}${rawBody.toString('utf8')}`;
+    const [portalSandboxSnap, portalLiveSnap] = await Promise.all([
+      db.collection('privateGatewaySecrets').doc('cashfree_sandbox').get(),
+      db.collection('privateGatewaySecrets').doc('cashfree_live').get(),
+    ]);
+    const portalSandboxSecret = portalSandboxSnap.exists && typeof portalSandboxSnap.data()?.clientSecret === 'string'
+      ? String(portalSandboxSnap.data()?.clientSecret || '').trim()
+      : '';
+    const portalLiveSecret = portalLiveSnap.exists && typeof portalLiveSnap.data()?.clientSecret === 'string'
+      ? String(portalLiveSnap.data()?.clientSecret || '').trim()
+      : '';
     const webhookSecretCandidates = [
-      { mode: 'sandbox' as const, secret: cashfreeSandboxClientSecret.value().trim() },
-      { mode: 'live' as const, secret: cashfreeLiveClientSecret.value().trim() },
+      { mode: 'sandbox' as const, secret: portalSandboxSecret || cashfreeSandboxClientSecret.value().trim() },
+      { mode: 'live' as const, secret: portalLiveSecret || cashfreeLiveClientSecret.value().trim() },
     ].filter((candidate) => candidate.secret);
     if (webhookSecretCandidates.length === 0) {
       res.status(500).json({ error: 'Cashfree Secret Manager credentials are not configured.' });
@@ -2174,7 +2234,7 @@ export const createPaymentOrder = onCall(
     }
 
     const pricing = await computeAuthoritativeOrderPricing(orderId, orderData, uid);
-    const { keyId, keySecret } = requireRazorpayApiCredentials();
+    const { keyId, keySecret } = await resolvePortalOrSecretRazorpayCredentials();
     const paymentRef = db.collection('payments').doc(orderId);
 
     const attemptId = crypto.randomUUID();
@@ -2613,7 +2673,7 @@ export const verifyPayment = onCall(
       );
     }
 
-    const { keyId, keySecret } = requireRazorpayApiCredentials();
+    const { keyId, keySecret } = await resolvePortalOrSecretRazorpayCredentials();
 
     const orderSnap = await db.collection('orders').doc(orderId).get();
     if (!orderSnap.exists) {
@@ -2807,7 +2867,7 @@ export const razorpayWebhook = onRequest(
       let keyId = '';
       let keySecret = '';
       try {
-        ({ keyId, keySecret } = requireRazorpayApiCredentials());
+        ({ keyId, keySecret } = await resolvePortalOrSecretRazorpayCredentials());
       } catch (credErr) {
         res.status(500).json({
           error: credErr instanceof Error ? credErr.message : 'Razorpay credentials not configured.',
@@ -5859,3 +5919,390 @@ export const deleteDispatchDoc = onCall(async (req) => {
     deleted: true,
   };
 });
+
+type GatewayCredSlotKey = 'razorpay' | 'cashfree_sandbox' | 'cashfree_live';
+
+function buildGatewaySlotStatus(
+  slotKey: GatewayCredSlotKey,
+  portalData: Record<string, unknown> | undefined,
+  envClientId: string,
+  envClientSecret: string
+) {
+  const portalId = typeof portalData?.clientId === 'string' ? portalData.clientId.trim() : '';
+  const portalSecret = typeof portalData?.clientSecret === 'string' ? portalData.clientSecret.trim() : '';
+  const hasPortal = Boolean(portalId && portalSecret);
+  const hasEnv = Boolean(envClientId.trim() && envClientSecret.trim());
+  const effectiveId = hasPortal ? portalId : hasEnv ? envClientId.trim() : '';
+  const effectiveSecret = hasPortal ? portalSecret : hasEnv ? envClientSecret.trim() : '';
+  const source: 'portal' | 'secret_manager' | 'none' = hasPortal
+    ? 'portal'
+    : hasEnv
+      ? 'secret_manager'
+      : 'none';
+
+  const modeLabel =
+    slotKey === 'razorpay'
+      ? effectiveId.startsWith('rzp_live_')
+        ? 'Live'
+        : effectiveId.startsWith('rzp_test_')
+          ? 'Test / Sandbox'
+          : undefined
+      : slotKey === 'cashfree_live'
+        ? 'Live'
+        : 'Sandbox';
+
+  const updatedAtRaw = portalData?.updatedAt;
+  const updatedAt =
+    typeof updatedAtRaw === 'string'
+      ? updatedAtRaw
+      : updatedAtRaw && typeof updatedAtRaw === 'object' && 'toDate' in updatedAtRaw && typeof (updatedAtRaw as { toDate?: () => Date }).toDate === 'function'
+        ? (updatedAtRaw as { toDate: () => Date }).toDate().toISOString()
+        : undefined;
+
+  return {
+    slotKey,
+    configured: source !== 'none',
+    source,
+    appIdMasked: maskGatewayClientId(effectiveId),
+    secretMasked: maskGatewaySecret(effectiveSecret),
+    modeLabel,
+    lastTestOk: typeof portalData?.lastTestOk === 'boolean' ? portalData.lastTestOk : undefined,
+    lastTestMessage: typeof portalData?.lastTestMessage === 'string' ? portalData.lastTestMessage : undefined,
+    lastTestedAt: typeof portalData?.lastTestedAt === 'string' ? portalData.lastTestedAt : undefined,
+    updatedAt,
+    updatedByEmail: typeof portalData?.updatedByEmail === 'string' ? portalData.updatedByEmail : undefined,
+  };
+}
+
+// 27. getPaymentGatewayCredentialsStatus
+export const getPaymentGatewayCredentialsStatus = onCall(
+  {
+    secrets: [
+      razorpayKeyId,
+      razorpayKeySecret,
+      cashfreeSandboxClientId,
+      cashfreeSandboxClientSecret,
+      cashfreeLiveClientId,
+      cashfreeLiveClientSecret,
+    ],
+  },
+  async (req) => {
+    if (!req.auth) throw new HttpsError('unauthenticated', 'Auth required.');
+    await assertRole(req.auth, ['SUPERADMIN']);
+
+    const [rzpSnap, cfSandboxSnap, cfLiveSnap] = await Promise.all([
+      db.collection('privateGatewaySecrets').doc('razorpay').get(),
+      db.collection('privateGatewaySecrets').doc('cashfree_sandbox').get(),
+      db.collection('privateGatewaySecrets').doc('cashfree_live').get(),
+    ]);
+
+    return {
+      razorpay: buildGatewaySlotStatus(
+        'razorpay',
+        rzpSnap.exists ? (rzpSnap.data() as Record<string, unknown>) : undefined,
+        razorpayKeyId.value().trim(),
+        razorpayKeySecret.value().trim()
+      ),
+      cashfree_sandbox: buildGatewaySlotStatus(
+        'cashfree_sandbox',
+        cfSandboxSnap.exists ? (cfSandboxSnap.data() as Record<string, unknown>) : undefined,
+        cashfreeSandboxClientId.value().trim(),
+        cashfreeSandboxClientSecret.value().trim()
+      ),
+      cashfree_live: buildGatewaySlotStatus(
+        'cashfree_live',
+        cfLiveSnap.exists ? (cfLiveSnap.data() as Record<string, unknown>) : undefined,
+        cashfreeLiveClientId.value().trim(),
+        cashfreeLiveClientSecret.value().trim()
+      ),
+    };
+  }
+);
+
+// 28. savePaymentGatewayCredentials
+export const savePaymentGatewayCredentials = onCall(async (req) => {
+  if (!req.auth) throw new HttpsError('unauthenticated', 'Auth required.');
+  await assertRole(req.auth, ['SUPERADMIN']);
+
+  const data = (req.data || {}) as {
+    gateway?: unknown;
+    mode?: unknown;
+    clientId?: unknown;
+    clientSecret?: unknown;
+  };
+
+  const gateway = data.gateway === 'razorpay' || data.gateway === 'cashfree' ? data.gateway : null;
+  if (!gateway) {
+    throw new HttpsError('invalid-argument', 'Supported gateway ("razorpay" or "cashfree") is required.');
+  }
+
+  const mode: 'sandbox' | 'live' = data.mode === 'live' ? 'live' : 'sandbox';
+  const slotKey: GatewayCredSlotKey = gateway === 'razorpay' ? 'razorpay' : `cashfree_${mode}`;
+  const clientId = typeof data.clientId === 'string' ? data.clientId.trim() : '';
+  const suppliedSecret = typeof data.clientSecret === 'string' ? data.clientSecret.trim() : '';
+
+  if (/[\r\n]/.test(clientId) || /[\r\n]/.test(suppliedSecret)) {
+    throw new HttpsError('invalid-argument', 'Credentials cannot contain newline characters.');
+  }
+
+  if (gateway === 'razorpay') {
+    if (!/^rzp_(test|live)_[A-Za-z0-9]{4,}$/.test(clientId)) {
+      throw new HttpsError(
+        'invalid-argument',
+        'Enter a valid Razorpay Key ID / App ID starting with rzp_test_ or rzp_live_.'
+      );
+    }
+  } else if (clientId.length < 6 || clientId.length > 200) {
+    throw new HttpsError(
+      'invalid-argument',
+      'Enter a valid Cashfree App ID (x-client-id) between 6 and 200 characters.'
+    );
+  }
+
+  const docRef = db.collection('privateGatewaySecrets').doc(slotKey);
+  const existingSnap = await docRef.get();
+  const existingData = existingSnap.exists ? ((existingSnap.data() || {}) as Record<string, unknown>) : {};
+  const existingSecret = typeof existingData.clientSecret === 'string' ? existingData.clientSecret.trim() : '';
+
+  const effectiveSecret = suppliedSecret || existingSecret;
+  if (!effectiveSecret || effectiveSecret.length < 8 || effectiveSecret.length > 400) {
+    throw new HttpsError(
+      'invalid-argument',
+      'Enter a valid Secret Key (x-secret-key) of at least 8 characters.'
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const actorEmail = typeof req.auth.token?.email === 'string' ? req.auth.token.email : '';
+  const resolvedMode: 'sandbox' | 'live' =
+    gateway === 'razorpay'
+      ? clientId.startsWith('rzp_live_')
+        ? 'live'
+        : 'sandbox'
+      : mode;
+
+  const payload = {
+    gatewayKey: slotKey,
+    gateway,
+    mode: resolvedMode,
+    clientId,
+    clientSecret: effectiveSecret,
+    updatedByUid: req.auth.uid,
+    updatedByEmail: actorEmail,
+    updatedAt: nowIso,
+  };
+
+  await docRef.set(payload, { merge: true });
+
+  await writeAuditLog({
+    actorUid: req.auth.uid,
+    actorEmail,
+    actorRole: 'SUPERADMIN',
+    action: 'SAVE_GATEWAY_CREDENTIALS',
+    targetCollection: 'privateGatewaySecrets',
+    targetId: slotKey,
+    details: `Saved ${gateway} (${resolvedMode}) credentials for App ID ${maskGatewayClientId(clientId)}`,
+  });
+
+  return buildGatewaySlotStatus(slotKey, { ...existingData, ...payload }, '', '');
+});
+
+// 29. testPaymentGatewayConnection
+export const testPaymentGatewayConnection = onCall(
+  {
+    secrets: [
+      razorpayKeyId,
+      razorpayKeySecret,
+      cashfreeSandboxClientId,
+      cashfreeSandboxClientSecret,
+      cashfreeLiveClientId,
+      cashfreeLiveClientSecret,
+    ],
+  },
+  async (req) => {
+    if (!req.auth) throw new HttpsError('unauthenticated', 'Auth required.');
+    await assertRole(req.auth, ['SUPERADMIN']);
+
+    const data = (req.data || {}) as {
+      gateway?: unknown;
+      mode?: unknown;
+      clientId?: unknown;
+      clientSecret?: unknown;
+    };
+
+    const gateway = data.gateway === 'razorpay' || data.gateway === 'cashfree' ? data.gateway : null;
+    if (!gateway) {
+      throw new HttpsError('invalid-argument', 'Supported gateway ("razorpay" or "cashfree") is required.');
+    }
+
+    const mode: 'sandbox' | 'live' = data.mode === 'live' ? 'live' : 'sandbox';
+    const slotKey: GatewayCredSlotKey = gateway === 'razorpay' ? 'razorpay' : `cashfree_${mode}`;
+    const suppliedId = typeof data.clientId === 'string' ? data.clientId.trim() : '';
+    const suppliedSecret = typeof data.clientSecret === 'string' ? data.clientSecret.trim() : '';
+
+    if (suppliedId && !suppliedSecret) {
+      const savedSnap = await db.collection('privateGatewaySecrets').doc(slotKey).get();
+      const savedId = savedSnap.exists && typeof savedSnap.data()?.clientId === 'string'
+        ? String(savedSnap.data()?.clientId || '').trim()
+        : '';
+      if (suppliedId !== savedId) {
+        throw new HttpsError(
+          'invalid-argument',
+          'Please enter the Secret Key (x-secret-key) for the new App ID before testing.'
+        );
+      }
+    }
+
+    let testClientId = '';
+    let testClientSecret = '';
+    let testingSavedRecord = false;
+
+    if (suppliedId && suppliedSecret) {
+      testClientId = suppliedId;
+      testClientSecret = suppliedSecret;
+    } else {
+      const docSnap = await db.collection('privateGatewaySecrets').doc(slotKey).get();
+      const docData = docSnap.exists ? ((docSnap.data() || {}) as Record<string, unknown>) : undefined;
+      const savedId = typeof docData?.clientId === 'string' ? docData.clientId.trim() : '';
+      const savedSecret = typeof docData?.clientSecret === 'string' ? docData.clientSecret.trim() : '';
+
+      if (savedId && savedSecret) {
+        testClientId = savedId;
+        testClientSecret = savedSecret;
+        testingSavedRecord = true;
+      } else if (gateway === 'razorpay') {
+        const envCreds = requireRazorpayApiCredentials();
+        testClientId = envCreds.keyId;
+        testClientSecret = envCreds.keySecret;
+        testingSavedRecord = true;
+      } else {
+        const envCreds = requireCashfreeApiCredentials(mode);
+        testClientId = envCreds.clientId;
+        testClientSecret = envCreds.clientSecret;
+        testingSavedRecord = true;
+      }
+    }
+
+    const testedAt = new Date().toISOString();
+    let ok = false;
+    let message = '';
+    let statusCode = 0;
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try {
+        if (gateway === 'razorpay') {
+          if (!/^rzp_(test|live)_[A-Za-z0-9]{4,}$/.test(testClientId)) {
+            ok = false;
+            message = 'Invalid Razorpay Key ID format. It must start with rzp_test_ or rzp_live_.';
+          } else {
+            const resp = await fetch(`${RAZORPAY_API_BASE_URL}/orders?count=1`, {
+              method: 'GET',
+              headers: {
+                Authorization: razorpayBasicAuthHeader(testClientId, testClientSecret),
+              },
+              signal: controller.signal,
+            });
+            statusCode = resp.status;
+            const detectedMode = testClientId.startsWith('rzp_live_') ? 'Live' : 'Test';
+            if (resp.ok) {
+              ok = true;
+              message = `Connected to Razorpay ${detectedMode} API — App ID and Secret Key verified.`;
+            } else {
+              const errText = await resp.text().catch(() => '');
+              let providerDesc = '';
+              try {
+                const parsed = JSON.parse(errText) as { error?: { description?: string } };
+                providerDesc = parsed?.error?.description || '';
+              } catch {
+                providerDesc = errText.slice(0, 120);
+              }
+              ok = false;
+              message =
+                resp.status === 401 || resp.status === 403
+                  ? `Razorpay authentication failed (HTTP ${resp.status}). Check your App ID / Key ID and Secret Key.`
+                  : `Razorpay connection returned HTTP ${resp.status}${providerDesc ? `: ${providerDesc}` : ''}.`;
+            }
+          }
+        } else {
+          const resp = await fetch(
+            `${cashfreeApiBaseUrl(mode)}/orders/tapnex_conn_probe_check`,
+            {
+              method: 'GET',
+              headers: cashfreeApiHeaders(testClientId, testClientSecret),
+              signal: controller.signal,
+            }
+          );
+          statusCode = resp.status;
+          const bodyText = await resp.text().catch(() => '');
+          let parsedCode = '';
+          let parsedMsg = '';
+          try {
+            const parsed = JSON.parse(bodyText) as { code?: string; message?: string; type?: string };
+            parsedCode = String(parsed.code || '').toLowerCase();
+            parsedMsg = String(parsed.message || '');
+          } catch {
+            parsedMsg = bodyText.slice(0, 140);
+          }
+
+          if (
+            resp.ok ||
+            (resp.status === 404 && (parsedCode === 'order_not_found' || /order/i.test(parsedMsg)))
+          ) {
+            ok = true;
+            message = `Connected to Cashfree ${mode === 'live' ? 'Live' : 'Sandbox'} API — App ID (x-client-id) and Secret Key verified.`;
+          } else if (resp.status === 401 || resp.status === 403) {
+            ok = false;
+            message = `Cashfree ${mode} authentication failed (HTTP ${resp.status}). Verify your App ID (x-client-id), Secret Key (x-secret-key), and ${mode === 'live' ? 'Live' : 'Sandbox'} mode.`;
+          } else {
+            ok = false;
+            message = `Cashfree ${mode} connection failed (HTTP ${resp.status})${parsedMsg ? `: ${parsedMsg}` : ''}.`;
+          }
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch (err) {
+      ok = false;
+      message = err instanceof Error
+        ? `Network error contacting ${gateway} API: ${err.message}`
+        : `Unable to reach ${gateway} API.`;
+    }
+
+    if (testingSavedRecord) {
+      await db.collection('privateGatewaySecrets').doc(slotKey).set(
+        {
+          gatewayKey: slotKey,
+          gateway,
+          mode,
+          lastTestOk: ok,
+          lastTestMessage: message.slice(0, 400),
+          lastTestedAt: testedAt,
+        },
+        { merge: true }
+      );
+    }
+
+    const actorEmail = typeof req.auth.token?.email === 'string' ? req.auth.token.email : '';
+    await writeAuditLog({
+      actorUid: req.auth.uid,
+      actorEmail,
+      actorRole: 'SUPERADMIN',
+      action: 'TEST_GATEWAY_CONNECTION',
+      targetCollection: 'privateGatewaySecrets',
+      targetId: slotKey,
+      details: `${ok ? 'PASS' : 'FAIL'}: ${message}`.slice(0, 500),
+    });
+
+    return {
+      ok,
+      gateway,
+      mode,
+      slotKey,
+      statusCode,
+      message,
+      testedAt,
+    };
+  }
+);

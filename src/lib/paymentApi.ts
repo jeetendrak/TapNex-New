@@ -372,3 +372,87 @@ export async function linkPrinterAccount(
     throw new Error(extractCallableErrorMessage(err, 'Unable to link the printer login account.'));
   }
 }
+
+export type GatewayCredSlotKey = 'razorpay' | 'cashfree_sandbox' | 'cashfree_live';
+
+export interface GatewayCredentialSlotStatus {
+  slotKey: GatewayCredSlotKey;
+  configured: boolean;
+  source: 'portal' | 'secret_manager' | 'none';
+  appIdMasked: string;
+  secretMasked: string;
+  modeLabel?: string;
+  lastTestOk?: boolean;
+  lastTestMessage?: string;
+  lastTestedAt?: string;
+  updatedAt?: string;
+  updatedByEmail?: string;
+}
+
+export interface GatewayCredentialsStatusMap {
+  razorpay: GatewayCredentialSlotStatus;
+  cashfree_sandbox: GatewayCredentialSlotStatus;
+  cashfree_live: GatewayCredentialSlotStatus;
+}
+
+export interface GatewayConnectionTestResult {
+  ok: boolean;
+  gateway: 'razorpay' | 'cashfree';
+  mode: 'sandbox' | 'live';
+  slotKey: GatewayCredSlotKey;
+  statusCode?: number;
+  message: string;
+  testedAt: string;
+}
+
+export async function getPaymentGatewayCredentialsStatus(): Promise<GatewayCredentialsStatusMap> {
+  await requireAuthenticatedSession();
+  const callable = httpsCallable<Record<string, never>, GatewayCredentialsStatusMap>(
+    functions,
+    'getPaymentGatewayCredentialsStatus'
+  );
+  try {
+    const res = await callable({});
+    return res.data;
+  } catch (err) {
+    throw new Error(extractCallableErrorMessage(err, 'Unable to load payment gateway credential status.'));
+  }
+}
+
+export async function savePaymentGatewayCredentials(params: {
+  gateway: 'razorpay' | 'cashfree';
+  mode?: 'sandbox' | 'live';
+  clientId: string;
+  clientSecret?: string;
+}): Promise<GatewayCredentialSlotStatus> {
+  await requireAuthenticatedSession();
+  const callable = httpsCallable<typeof params, GatewayCredentialSlotStatus>(
+    functions,
+    'savePaymentGatewayCredentials'
+  );
+  try {
+    const res = await callable(params);
+    return res.data;
+  } catch (err) {
+    throw new Error(extractCallableErrorMessage(err, 'Unable to save payment gateway credentials.'));
+  }
+}
+
+export async function testPaymentGatewayConnection(params: {
+  gateway: 'razorpay' | 'cashfree';
+  mode?: 'sandbox' | 'live';
+  clientId?: string;
+  clientSecret?: string;
+}): Promise<GatewayConnectionTestResult> {
+  await requireAuthenticatedSession();
+  const callable = httpsCallable<typeof params, GatewayConnectionTestResult>(
+    functions,
+    'testPaymentGatewayConnection'
+  );
+  try {
+    const res = await callable(params);
+    return res.data;
+  } catch (err) {
+    throw new Error(extractCallableErrorMessage(err, 'Gateway connection test failed.'));
+  }
+}

@@ -1827,7 +1827,40 @@ describe('Smart Safety Tags Shop, Multi-Profile Types, Auto-Slugs & Family Reuse
     expect(goldSlot.yPct).toBeGreaterThanOrEqual(12);
     expect(goldSlot.yPct).toBeLessThanOrEqual(88);
   });
+
+  it('deduplicates repeated company/category Home subtitle and renders bold category + SuperAdmin gateway test UI', () => {
+    const publicProfileSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/public/PublicProfilePage.tsx'),
+      'utf8'
+    );
+    const profilePagesSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/customer/CustomerProfilePages.tsx'),
+      'utf8'
+    );
+    const panelSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/PaymentGatewaySettingsPanel.tsx'),
+      'utf8'
+    );
+    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+
+    expect(publicProfileSrc).toContain('cleanCompany.toLowerCase() !== cleanCategory.toLowerCase()');
+    expect(publicProfileSrc).toContain('font-bold text-[#18142C]');
+    expect(profilePagesSrc).toContain('cleanCompany.toLowerCase() !== cleanCategory.toLowerCase()');
+    expect(profilePagesSrc).toContain('font-bold text-[#18142C]');
+
+    expect(panelSrc).toContain('App ID (x-client-id)');
+    expect(panelSrc).toContain('Secret Key (x-secret-key)');
+    expect(panelSrc).toContain('Test Connection');
+    expect(panelSrc).toContain('Save Keys');
+    expect(panelSrc).toContain('CheckCircle2');
+    expect(panelSrc).toContain('XCircle');
+    expect(panelSrc).toContain('testPaymentGatewayConnection');
+    expect(panelSrc).toContain('savePaymentGatewayCredentials');
+    expect(rulesSrc).toContain('match /privateGatewaySecrets/{gatewayKey}');
+    expect(rulesSrc).toContain('allow read, write: if false;');
+  });
 });
+
 
 
 

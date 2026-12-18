@@ -228,14 +228,23 @@ const WatermarkedProfileModal: React.FC<{
                   {info.fullName || 'Your Name'}
                 </h3>
               )}
-              {profileType === 'adult' && (v.jobTitle || v.companyName) && (
-                <p className="text-xs text-slate-600 mt-1">
-                  {[v.jobTitle ? info.jobTitle : '', v.companyName ? info.companyName : ''].filter(Boolean).join(' · ')}
-                </p>
-              )}
-              {profileType === 'adult' && v.businessCategory && info.businessCategory && (
-                <p className="mt-0.5 text-[11px] text-slate-500">{info.businessCategory}</p>
-              )}
+              {profileType === 'adult' && (() => {
+                const cleanJob = v.jobTitle ? (info.jobTitle || '').trim() : '';
+                const cleanCompany = v.companyName ? (info.companyName || '').trim() : '';
+                const cleanCategory = v.businessCategory ? (info.businessCategory || '').trim() : '';
+                const showCompany =
+                  Boolean(cleanCompany) &&
+                  (!cleanCategory || cleanCompany.toLowerCase() !== cleanCategory.toLowerCase());
+                const subtitle = [cleanJob, showCompany ? cleanCompany : ''].filter(Boolean).join(' · ');
+                return (
+                  <>
+                    {subtitle && <p className="text-xs text-slate-600 mt-1">{subtitle}</p>}
+                    {cleanCategory && (
+                      <p className="mt-1 text-[11px] font-bold text-[#18142C]">{cleanCategory}</p>
+                    )}
+                  </>
+                );
+              })()}
               {profileType === 'kids' && (info.schoolOrClass || info.bloodGroup) && (
                 <p className="text-xs text-slate-600 mt-1">
                   {[info.schoolOrClass, info.bloodGroup ? `Blood: ${info.bloodGroup}` : ''].filter(Boolean).join(' · ')}
