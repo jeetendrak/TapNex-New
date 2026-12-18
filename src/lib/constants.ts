@@ -281,6 +281,8 @@ export const DEFAULT_VISIBILITY: VisibilitySettings = {
   bloodGroup: true,
   aadhaarNumber: false,
   panNumber: false,
+  aadhaarDisplayMode: 'masked',
+  panDisplayMode: 'masked',
   emergencyContact: true,
   dateOfBirth: true,
   parentContact: true,

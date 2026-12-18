@@ -39,6 +39,7 @@ import type {
   CardTemplateRecord,
   CustomFieldItem,
   EmailTemplateRecord,
+  IdDisplayMode,
   NotificationRecord,
   OrderRecord,
   OrderShopItem,
@@ -217,6 +218,22 @@ export function maskEmail(email?: string): string {
   return `${maskedLocal}@${domainPrefix}***${tld}`;
 }
 
+export function maskAadhaar(aadhaar?: string): string {
+  if (!aadhaar) return '';
+  const digits = aadhaar.replace(/[^a-zA-Z0-9]/g, '');
+  if (!digits) return '';
+  if (digits.length <= 4) return 'XXXX XXXX XXXX';
+  return `XXXX XXXX ${digits.slice(-4)}`;
+}
+
+export function maskPan(pan?: string): string {
+  if (!pan) return '';
+  const clean = pan.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  if (!clean) return '';
+  if (clean.length <= 4) return 'XXXXXXXXXX';
+  return `XXXXXX${clean.slice(-4)}`;
+}
+
 export function calculateProfileCompletion(profile: ProfileRecord | null): number {
   if (!profile) return 0;
   const info = profile.personalInformation;
@@ -315,8 +332,17 @@ export function buildSanitizedPublicProfile(
     if (v.jobTitle && info.jobTitle) publicInfo.jobTitle = info.jobTitle;
     if (v.companyName && info.companyName) publicInfo.companyName = info.companyName;
     if (v.businessCategory && info.businessCategory) publicInfo.businessCategory = info.businessCategory;
-    if (v.aadhaarNumber && info.aadhaarNumber) publicInfo.aadhaarNumber = info.aadhaarNumber;
-    if (v.panNumber && info.panNumber) publicInfo.panNumber = info.panNumber;
+    if (v.aadhaarNumber && info.aadhaarNumber) {
+      const aadhaarMode: IdDisplayMode = v.aadhaarDisplayMode === 'full' ? 'full' : 'masked';
+      publicInfo.aadhaarNumber =
+        aadhaarMode === 'full' ? info.aadhaarNumber : maskAadhaar(info.aadhaarNumber);
+      publicInfo.aadhaarDisplayMode = aadhaarMode;
+    }
+    if (v.panNumber && info.panNumber) {
+      const panMode: IdDisplayMode = v.panDisplayMode === 'full' ? 'full' : 'masked';
+      publicInfo.panNumber = panMode === 'full' ? info.panNumber : maskPan(info.panNumber);
+      publicInfo.panDisplayMode = panMode;
+    }
   }
 
   // Address fields

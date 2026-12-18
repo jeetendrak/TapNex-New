@@ -110,6 +110,7 @@ export interface CustomFieldItem {
 }
 
 export type ProfileType = 'adult' | 'kids' | 'pets' | 'belongings';
+export type IdDisplayMode = 'masked' | 'full';
 
 export interface PersonalInformation {
   photoDataUrl?: string;
@@ -137,6 +138,8 @@ export interface PersonalInformation {
   bloodGroup?: string;
   aadhaarNumber?: string;
   panNumber?: string;
+  aadhaarDisplayMode?: IdDisplayMode;
+  panDisplayMode?: IdDisplayMode;
   // Kids Fields
   dateOfBirth?: string;
   age?: string;
@@ -182,6 +185,8 @@ export interface VisibilitySettings {
   bloodGroup?: boolean;
   aadhaarNumber?: boolean;
   panNumber?: boolean;
+  aadhaarDisplayMode?: IdDisplayMode;
+  panDisplayMode?: IdDisplayMode;
   dateOfBirth?: boolean;
   parentContact?: boolean;
   schoolOrClass?: boolean;

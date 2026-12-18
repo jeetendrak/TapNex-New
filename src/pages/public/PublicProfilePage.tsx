@@ -27,7 +27,9 @@ import {
   getAppSettings,
   getCustomerOrders,
   isOrderPaymentConfirmed,
+  maskAadhaar,
   maskEmail,
+  maskPan,
   maskPhone,
 } from '../../lib/firestoreService';
 import { downloadVCard } from '../../lib/vcard';
@@ -796,7 +798,9 @@ export const PublicProfilePage: React.FC = () => {
                   <div className="px-4 py-3 flex items-center justify-between gap-4">
                     <span className="text-xs text-slate-500">Aadhaar Number</span>
                     <span className="text-sm font-mono text-slate-900">
-                      {isPaidLive ? info.aadhaarNumber : '•••• •••• ' + info.aadhaarNumber.slice(-4)}
+                      {isPaidLive && info.aadhaarDisplayMode === 'full'
+                        ? info.aadhaarNumber
+                        : maskAadhaar(info.aadhaarNumber)}
                     </span>
                   </div>
                 )}
@@ -804,7 +808,9 @@ export const PublicProfilePage: React.FC = () => {
                   <div className="px-4 py-3 flex items-center justify-between gap-4">
                     <span className="text-xs text-slate-500">PAN Number</span>
                     <span className="text-sm font-mono text-slate-900">
-                      {isPaidLive ? info.panNumber : '•••••' + info.panNumber.slice(-4)}
+                      {isPaidLive && info.panDisplayMode === 'full'
+                        ? info.panNumber
+                        : maskPan(info.panNumber)}
                     </span>
                   </div>
                 )}

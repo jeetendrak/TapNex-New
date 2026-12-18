@@ -18,7 +18,9 @@ import {
   filterAuditLogs,
   generateAutoProfileSlug,
   isOrderPaymentConfirmed,
+  maskAadhaar,
   maskEmail,
+  maskPan,
   maskPhone,
   mergePaymentGateways,
   RETAINED_FACTORY_RESET_COLLECTIONS,
@@ -1871,6 +1873,97 @@ describe('Smart Safety Tags Shop, Multi-Profile Types, Auto-Slugs & Family Reuse
     expect(paymentApiSrc).toContain('firebase deploy --only functions');
     expect(rulesSrc).toContain('match /privateGatewaySecrets/{gatewayKey}');
     expect(rulesSrc).toContain('allow read, write: if false;');
+  });
+
+  it('masks Aadhaar and PAN by default on publicProfiles and allows explicit full display selection', () => {
+    // 1. Direct masking helpers follow UIDAI Aadhaar (XXXX XXXX 1234) and PAN (XXXXXX234F) rules
+    expect(maskAadhaar('1234 5678 9012')).toBe('XXXX XXXX 9012');
+    expect(maskAadhaar('123456789012')).toBe('XXXX XXXX 9012');
+    expect(maskAadhaar('9012')).toBe('XXXX XXXX XXXX');
+    expect(maskAadhaar('')).toBe('');
+
+    expect(maskPan('abcde1234f')).toBe('XXXXXX234F');
+    expect(maskPan('ABCDE1234F')).toBe('XXXXXX234F');
+    expect(maskPan('123F')).toBe('XXXXXXXXXX');
+    expect(maskPan('')).toBe('');
+
+    // 2. Default visibility hides or defaults ID mode to masked
+    expect(DEFAULT_VISIBILITY.aadhaarDisplayMode).toBe('masked');
+    expect(DEFAULT_VISIBILITY.panDisplayMode).toBe('masked');
+
+    // 3. When Aadhaar/PAN visibility is enabled without opting into 'full', raw digits are NOT projected
+    const baseAdult = makeSampleProfile({
+      profileType: 'adult',
+      isPublic: true,
+      personalInformation: {
+        ...makeSampleProfile().personalInformation,
+        aadhaarNumber: '1234 5678 9012',
+        panNumber: 'ABCDE1234F',
+      },
+    });
+
+    const maskedPublic = buildSanitizedPublicProfile({
+      ...baseAdult,
+      visibilitySettings: {
+        ...DEFAULT_VISIBILITY,
+        aadhaarNumber: true,
+        panNumber: true,
+      },
+    });
+    expect(maskedPublic.personalInformation?.aadhaarNumber).toBe('XXXX XXXX 9012');
+    expect(maskedPublic.personalInformation?.aadhaarDisplayMode).toBe('masked');
+    expect(maskedPublic.personalInformation?.panNumber).toBe('XXXXXX234F');
+    expect(maskedPublic.personalInformation?.panDisplayMode).toBe('masked');
+    expect(JSON.stringify(maskedPublic)).not.toContain('1234 5678 9012');
+    expect(JSON.stringify(maskedPublic)).not.toContain('ABCDE1234F');
+
+    // 4. When user explicitly chooses 'full' for Aadhaar and 'masked' for PAN, public projection reflects each choice
+    const mixedPublic = buildSanitizedPublicProfile({
+      ...baseAdult,
+      visibilitySettings: {
+        ...DEFAULT_VISIBILITY,
+        aadhaarNumber: true,
+        aadhaarDisplayMode: 'full',
+        panNumber: true,
+        panDisplayMode: 'masked',
+      },
+    });
+    expect(mixedPublic.personalInformation?.aadhaarNumber).toBe('1234 5678 9012');
+    expect(mixedPublic.personalInformation?.aadhaarDisplayMode).toBe('full');
+    expect(mixedPublic.personalInformation?.panNumber).toBe('XXXXXX234F');
+    expect(mixedPublic.personalInformation?.panDisplayMode).toBe('masked');
+
+    // 5. When both are explicitly set to 'full', both complete numbers are projected
+    const fullPublic = buildSanitizedPublicProfile({
+      ...baseAdult,
+      visibilitySettings: {
+        ...DEFAULT_VISIBILITY,
+        aadhaarNumber: true,
+        aadhaarDisplayMode: 'full',
+        panNumber: true,
+        panDisplayMode: 'full',
+      },
+    });
+    expect(fullPublic.personalInformation?.aadhaarNumber).toBe('1234 5678 9012');
+    expect(fullPublic.personalInformation?.panNumber).toBe('ABCDE1234F');
+
+    // 6. Verify PublicProfilePage and CustomerProfilePages wire the masking + display selectors
+    const publicProfileSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/public/PublicProfilePage.tsx'),
+      'utf8'
+    );
+    const profilePagesSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/customer/CustomerProfilePages.tsx'),
+      'utf8'
+    );
+    expect(publicProfileSrc).toContain('maskAadhaar(info.aadhaarNumber)');
+    expect(publicProfileSrc).toContain('maskPan(info.panNumber)');
+    expect(publicProfileSrc).toContain("info.aadhaarDisplayMode === 'full'");
+    expect(publicProfileSrc).toContain("info.panDisplayMode === 'full'");
+    expect(profilePagesSrc).toContain('profile-aadhaar-display-mode');
+    expect(profilePagesSrc).toContain('profile-pan-display-mode');
+    expect(profilePagesSrc).toContain('Show Complete Aadhaar Number');
+    expect(profilePagesSrc).toContain('Show Complete PAN Number');
   });
 });
 

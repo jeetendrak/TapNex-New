@@ -43,7 +43,9 @@ import {
   getUserProfiles,
   isOrderPaymentConfirmed,
   isSlugAvailable,
+  maskAadhaar,
   maskEmail,
+  maskPan,
   maskPhone,
   sanitizeSlug,
   saveProfileAndSyncPublic,
@@ -64,12 +66,14 @@ import type {
   CardDesignRecord,
   CustomFieldItem,
   CustomFieldType,
+  IdDisplayMode,
   OrderRecord,
   PersonalInformation,
   ProfileRecord,
   ProfileType,
   SocialLinkItem,
   SocialPlatformId,
+  VisibilitySettings,
 } from '../../types';
 
 function useActiveCustomerProfile() {
@@ -354,6 +358,34 @@ const WatermarkedProfileModal: React.FC<{
                   <span className="text-slate-500 shrink-0">Personal Address</span>
                   <span className="text-slate-600 text-right">
                     {effectiveLive ? info.personalAddress : 'Personal address masked'}
+                  </span>
+                </div>
+              )}
+              {profileType === 'adult' && v.aadhaarNumber && info.aadhaarNumber && (
+                <div className="px-4 py-3 flex justify-between gap-3">
+                  <span className="text-slate-500 shrink-0">
+                    {effectiveLive && v.aadhaarDisplayMode === 'full'
+                      ? 'Aadhaar Number'
+                      : 'Aadhaar Number (Masked)'}
+                  </span>
+                  <span className="font-mono font-semibold text-slate-700 text-right">
+                    {effectiveLive && v.aadhaarDisplayMode === 'full'
+                      ? info.aadhaarNumber
+                      : maskAadhaar(info.aadhaarNumber)}
+                  </span>
+                </div>
+              )}
+              {profileType === 'adult' && v.panNumber && info.panNumber && (
+                <div className="px-4 py-3 flex justify-between gap-3">
+                  <span className="text-slate-500 shrink-0">
+                    {effectiveLive && v.panDisplayMode === 'full'
+                      ? 'PAN Number'
+                      : 'PAN Number (Masked)'}
+                  </span>
+                  <span className="font-mono font-semibold text-slate-700 text-right">
+                    {effectiveLive && v.panDisplayMode === 'full'
+                      ? info.panNumber
+                      : maskPan(info.panNumber)}
                   </span>
                 </div>
               )}
@@ -2265,32 +2297,137 @@ export const CustomerProfilePage: React.FC = () => {
                 </div>
               )}
 
-              {activeProfileType === 'adult' && (
-                <>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">Aadhaar Number (Optional · Masked by Default)</label>
-                    <input
-                      type="text"
-                      maxLength={14}
-                      value={info.aadhaarNumber || ''}
-                      onChange={(e) => updateInfo('aadhaarNumber', e.target.value)}
-                      placeholder="XXXX XXXX 1234"
-                      className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">PAN Number (Optional · Hidden by Default)</label>
-                    <input
-                      type="text"
-                      maxLength={10}
-                      value={info.panNumber || ''}
-                      onChange={(e) => updateInfo('panNumber', e.target.value.toUpperCase())}
-                      placeholder="ABCDE1234F"
-                      className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm font-mono uppercase"
-                    />
-                  </div>
-                </>
-              )}
+              {activeProfileType === 'adult' && (() => {
+                const vis = activeProfile.visibilitySettings;
+                const aadhaarSelectValue: 'hidden' | 'masked' | 'full' = !vis.aadhaarNumber
+                  ? 'hidden'
+                  : vis.aadhaarDisplayMode === 'full'
+                    ? 'full'
+                    : 'masked';
+                const panSelectValue: 'hidden' | 'masked' | 'full' = !vis.panNumber
+                  ? 'hidden'
+                  : vis.panDisplayMode === 'full'
+                    ? 'full'
+                    : 'masked';
+
+                const updateIdDisplayChoice = (
+                  kind: 'aadhaar' | 'pan',
+                  choice: 'hidden' | 'masked' | 'full'
+                ) => {
+                  const isVisible = choice !== 'hidden';
+                  const mode: IdDisplayMode = choice === 'full' ? 'full' : 'masked';
+                  setActiveProfile({
+                    ...activeProfile,
+                    visibilitySettings: {
+                      ...vis,
+                      ...(kind === 'aadhaar'
+                        ? { aadhaarNumber: isVisible, aadhaarDisplayMode: mode }
+                        : { panNumber: isVisible, panDisplayMode: mode }),
+                    },
+                  });
+                };
+
+                return (
+                  <>
+                    <div className="space-y-2">
+                      <label className="block text-xs font-medium text-slate-600">
+                        Aadhaar Number (Optional · Masked by Default)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={14}
+                        value={info.aadhaarNumber || ''}
+                        onChange={(e) => updateInfo('aadhaarNumber', e.target.value)}
+                        placeholder="1234 5678 9012"
+                        className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm font-mono"
+                      />
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-0.5">
+                        <label
+                          htmlFor="profile-aadhaar-display-mode"
+                          className="text-[11px] font-semibold text-slate-600"
+                        >
+                          Public Profile Display:
+                        </label>
+                        <select
+                          id="profile-aadhaar-display-mode"
+                          value={aadhaarSelectValue}
+                          onChange={(e) =>
+                            updateIdDisplayChoice(
+                              'aadhaar',
+                              e.target.value as 'hidden' | 'masked' | 'full'
+                            )
+                          }
+                          className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-xs font-semibold text-[#18142C]"
+                        >
+                          <option value="hidden">Hidden on Public Profile</option>
+                          <option value="masked">Masked (XXXX XXXX 1234) — Rule Default</option>
+                          <option value="full">Show Complete Aadhaar Number</option>
+                        </select>
+                      </div>
+                      {info.aadhaarNumber && (
+                        <p className="text-[11px] text-slate-500">
+                          Public view:{' '}
+                          <span className="font-mono font-semibold text-[#18142C]">
+                            {aadhaarSelectValue === 'hidden'
+                              ? 'Hidden'
+                              : aadhaarSelectValue === 'full'
+                                ? info.aadhaarNumber
+                                : maskAadhaar(info.aadhaarNumber)}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      <label className="block text-xs font-medium text-slate-600">
+                        PAN Number (Optional · Masked by Default)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={10}
+                        value={info.panNumber || ''}
+                        onChange={(e) => updateInfo('panNumber', e.target.value.toUpperCase())}
+                        placeholder="ABCDE1234F"
+                        className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm font-mono uppercase"
+                      />
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-0.5">
+                        <label
+                          htmlFor="profile-pan-display-mode"
+                          className="text-[11px] font-semibold text-slate-600"
+                        >
+                          Public Profile Display:
+                        </label>
+                        <select
+                          id="profile-pan-display-mode"
+                          value={panSelectValue}
+                          onChange={(e) =>
+                            updateIdDisplayChoice(
+                              'pan',
+                              e.target.value as 'hidden' | 'masked' | 'full'
+                            )
+                          }
+                          className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-xs font-semibold text-[#18142C]"
+                        >
+                          <option value="hidden">Hidden on Public Profile</option>
+                          <option value="masked">Masked (XXXXXX234F) — Rule Default</option>
+                          <option value="full">Show Complete PAN Number</option>
+                        </select>
+                      </div>
+                      {info.panNumber && (
+                        <p className="text-[11px] text-slate-500">
+                          Public view:{' '}
+                          <span className="font-mono font-semibold text-[#18142C]">
+                            {panSelectValue === 'hidden'
+                              ? 'Hidden'
+                              : panSelectValue === 'full'
+                                ? info.panNumber
+                                : maskPan(info.panNumber)}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -3052,15 +3189,32 @@ export const CustomerVisibilityPage: React.FC = () => {
     }
   };
 
-  const toggleField = (key: keyof Omit<ProfileRecord['visibilitySettings'], 'socialLinks'>) => {
+  type BooleanVisibilityField = keyof Omit<
+    VisibilitySettings,
+    'socialLinks' | 'aadhaarDisplayMode' | 'panDisplayMode'
+  >;
+
+  const toggleField = (key: BooleanVisibilityField) => {
     persistVisibility({
       ...activeProfile,
       visibilitySettings: { ...vis, [key]: !vis[key] },
     });
   };
 
+  const setIdDisplayMode = (field: 'aadhaarDisplayMode' | 'panDisplayMode', mode: IdDisplayMode) => {
+    persistVisibility({
+      ...activeProfile,
+      visibilitySettings: {
+        ...vis,
+        ...(field === 'aadhaarDisplayMode'
+          ? { aadhaarNumber: true, aadhaarDisplayMode: mode }
+          : { panNumber: true, panDisplayMode: mode }),
+      },
+    });
+  };
+
   const commonFields: {
-    key: keyof Omit<ProfileRecord['visibilitySettings'], 'socialLinks'>;
+    key: BooleanVisibilityField;
     label: string;
     hasValue: boolean;
   }[] = [
@@ -3089,7 +3243,7 @@ export const CustomerVisibilityPage: React.FC = () => {
   ];
 
   const typeSpecificFields: {
-    key: keyof Omit<ProfileRecord['visibilitySettings'], 'socialLinks'>;
+    key: BooleanVisibilityField;
     label: string;
     hasValue: boolean;
   }[] =
@@ -3155,6 +3309,10 @@ export const CustomerVisibilityPage: React.FC = () => {
           personalAddress: true,
           emergencyContact: true,
           bloodGroup: true,
+          aadhaarNumber: Boolean(info.aadhaarNumber),
+          panNumber: Boolean(info.panNumber),
+          aadhaarDisplayMode: vis.aadhaarDisplayMode === 'full' ? 'full' : 'masked',
+          panDisplayMode: vis.panDisplayMode === 'full' ? 'full' : 'masked',
           dateOfBirth: true,
           parentContact: true,
           schoolOrClass: true,
@@ -3167,7 +3325,7 @@ export const CustomerVisibilityPage: React.FC = () => {
           socialLinks: nextSocialMap,
         },
       },
-      'All fields checked and synced to your public profile.'
+      'All fields checked and synced to your public profile (government IDs remain masked unless set to Complete).'
     );
   };
 
@@ -3242,27 +3400,62 @@ export const CustomerVisibilityPage: React.FC = () => {
           <div className="bg-white border border-[#E9E4F5] rounded-2xl p-6">
             <h3 className="font-display font-bold text-sm text-[#18142C] mb-4">Personal &amp; Contact Fields</h3>
             <div className="space-y-2.5">
-              {fieldsList.map((f) => (
-                <label
-                  key={f.key}
-                  className="flex items-center justify-between px-3.5 py-2.5 rounded-lg border border-[#E9E4F5] hover:bg-[#FAF9FE] cursor-pointer gap-2"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-sm text-slate-800">{f.label}</span>
-                    {!f.hasValue && (
-                      <span className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
-                        Empty in My Profile
-                      </span>
+              {fieldsList.map((f) => {
+                const isGovId = f.key === 'aadhaarNumber' || f.key === 'panNumber';
+                const idModeField = f.key === 'aadhaarNumber' ? 'aadhaarDisplayMode' : 'panDisplayMode';
+                const currentIdMode: IdDisplayMode =
+                  vis[idModeField] === 'full' ? 'full' : 'masked';
+
+                return (
+                  <div
+                    key={f.key}
+                    className="rounded-lg border border-[#E9E4F5] hover:bg-[#FAF9FE] px-3.5 py-2.5 space-y-2"
+                  >
+                    <label className="flex items-center justify-between cursor-pointer gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-sm text-slate-800">{f.label}</span>
+                        {!f.hasValue && (
+                          <span className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                            Empty in My Profile
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(vis[f.key])}
+                        onChange={() => toggleField(f.key)}
+                        className="h-4 w-4 accent-[#7C3AED] shrink-0"
+                      />
+                    </label>
+                    {isGovId && Boolean(vis[f.key]) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F0ECF9]">
+                        <span className="text-[11px] font-medium text-slate-600">
+                          Display Format on Public Profile:
+                        </span>
+                        <select
+                          aria-label={
+                            f.key === 'aadhaarNumber'
+                              ? 'Aadhaar display format'
+                              : 'PAN display format'
+                          }
+                          value={currentIdMode}
+                          onChange={(e) =>
+                            setIdDisplayMode(idModeField, e.target.value as IdDisplayMode)
+                          }
+                          className="px-2.5 py-1 border border-slate-300 rounded-md bg-white text-xs font-semibold text-[#18142C]"
+                        >
+                          <option value="masked">
+                            {f.key === 'aadhaarNumber'
+                              ? 'Masked (XXXX XXXX 1234)'
+                              : 'Masked (XXXXXX234F)'}
+                          </option>
+                          <option value="full">Show Complete Number</option>
+                        </select>
+                      </div>
                     )}
                   </div>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(vis[f.key])}
-                    onChange={() => toggleField(f.key)}
-                    className="h-4 w-4 accent-[#7C3AED] shrink-0"
-                  />
-                </label>
-              ))}
+                );
+              })}
             </div>
           </div>
 
