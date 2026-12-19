@@ -1020,16 +1020,29 @@ function toFirestoreCardTemplate(t: CardTemplateRecord): Omit<CardTemplateRecord
     name: t.name,
     category: t.category || 'Executive',
     profileType: t.profileType || 'adult',
-    designTier: t.designTier || 'designer',
+    designTier: (t.designTier || 'designer').trim().slice(0, 40),
+    ...(t.designTierLabel && t.designTierLabel.trim()
+      ? { designTierLabel: t.designTierLabel.trim().slice(0, 60) }
+      : {}),
     pricingMode: t.pricingMode || 'card_tiers',
+    ...(t.pricingModeLabel && t.pricingModeLabel.trim()
+      ? { pricingModeLabel: t.pricingModeLabel.trim().slice(0, 60) }
+      : {}),
     ...(t.packNote ? { packNote: t.packNote } : {}),
     ...(t.tagKeywords && t.tagKeywords.length > 0 ? { tagKeywords: t.tagKeywords } : {}),
     description: t.description || '',
     priceInr: Math.max(0, Number(t.priceInr) || 0),
+    ...(typeof t.qrOnlyPriceInr === 'number' && Number.isFinite(t.qrOnlyPriceInr) && t.qrOnlyPriceInr >= 0
+      ? { qrOnlyPriceInr: Number(t.qrOnlyPriceInr) }
+      : {}),
+    ...(typeof t.qrSmartPriceInr === 'number' && Number.isFinite(t.qrSmartPriceInr) && t.qrSmartPriceInr >= 0
+      ? { qrSmartPriceInr: Number(t.qrSmartPriceInr) }
+      : {}),
     cardType: t.cardType || 'Matte PVC SMART',
     active: Boolean(t.active),
     isDefault: Boolean(t.isDefault),
     supportsVertical: Boolean(t.supportsVertical),
+    supportsBackSide: t.supportsBackSide !== false,
     frontSpec: t.frontSpec,
     backSpec: t.backSpec,
   };
@@ -1375,6 +1388,8 @@ export async function saveCardDesign(
     frontDesign: design.frontDesign,
     backDesign: design.backDesign,
     cardOrientation: design.cardOrientation,
+    includeFrontSide: design.includeFrontSide !== false,
+    includeBackSide: design.includeBackSide !== false,
     dimensions: design.dimensions,
     bleed: design.bleed,
     approved: Boolean(design.approved),
@@ -1393,6 +1408,8 @@ export async function saveCardDesign(
         frontDesign: payload.frontDesign,
         backDesign: payload.backDesign,
         cardOrientation: payload.cardOrientation,
+        includeFrontSide: payload.includeFrontSide,
+        includeBackSide: payload.includeBackSide,
         dimensions: payload.dimensions,
         approved: payload.approved,
         approvedAt: payload.approvedAt,

@@ -929,7 +929,9 @@ async function computeAuthoritativeOrderPricing(
       );
     }
 
-    const isFixedPack = tpl.pricingMode === 'fixed_pack' || FIXED_PACK_TEMPLATE_IDS.has(templateId);
+    const isFixedPack =
+      tpl.pricingMode === 'fixed_pack' ||
+      (tpl.pricingMode !== 'card_tiers' && FIXED_PACK_TEMPLATE_IDS.has(templateId));
     let unitPriceInr = 0;
 
     if (isFixedPack) {
@@ -942,23 +944,29 @@ async function computeAuthoritativeOrderPricing(
       }
       unitPriceInr = tplPrice;
     } else {
-      let designTier: 'minimal' | 'designer' | null = null;
-      if (tpl.designTier === 'minimal' || tpl.designTier === 'designer') {
-        designTier = tpl.designTier;
-      } else if (MINIMAL_TEMPLATE_IDS.has(templateId)) {
-        designTier = 'minimal';
-      } else if (typeof tpl.category === 'string' && tpl.category.trim().length > 0) {
-        const lowerCat = tpl.category.toLowerCase();
-        designTier = lowerCat.includes('minimal') || lowerCat.includes('custom upload') ? 'minimal' : 'designer';
-      }
+      const overridePrice =
+        cardTechnology === 'qr_only' ? tpl.qrOnlyPriceInr : tpl.qrSmartPriceInr;
+      if (typeof overridePrice === 'number' && Number.isFinite(overridePrice) && overridePrice > 0) {
+        unitPriceInr = overridePrice;
+      } else {
+        let designTier: 'minimal' | 'designer' | null = null;
+        if (tpl.designTier === 'minimal' || tpl.designTier === 'designer') {
+          designTier = tpl.designTier;
+        } else if (MINIMAL_TEMPLATE_IDS.has(templateId)) {
+          designTier = 'minimal';
+        } else if (typeof tpl.category === 'string' && tpl.category.trim().length > 0) {
+          const lowerCat = tpl.category.toLowerCase();
+          designTier = lowerCat.includes('minimal') || lowerCat.includes('custom upload') ? 'minimal' : 'designer';
+        }
 
-      if (!designTier) {
-        throw new HttpsError(
-          'failed-precondition',
-          `Missing designTier or category on cardTemplates/${templateId}.`
-        );
+        if (!designTier) {
+          throw new HttpsError(
+            'failed-precondition',
+            `Missing designTier or category on cardTemplates/${templateId}.`
+          );
+        }
+        unitPriceInr = CARD_TIER_PRICING[designTier][cardTechnology];
       }
-      unitPriceInr = CARD_TIER_PRICING[designTier][cardTechnology];
     }
 
     subtotalInr = unitPriceInr * quantity;
@@ -4207,7 +4215,9 @@ export const adminSendDesignToPrint = onCall(async (req) => {
     if (front?.showNfcIcon === false) cardTechnology = 'qr_only';
   }
 
-  const isFixedPack = tpl.pricingMode === 'fixed_pack' || FIXED_PACK_TEMPLATE_IDS.has(templateId);
+  const isFixedPack =
+    tpl.pricingMode === 'fixed_pack' ||
+    (tpl.pricingMode !== 'card_tiers' && FIXED_PACK_TEMPLATE_IDS.has(templateId));
   let unitPriceInr = 0;
   if (isFixedPack) {
     if (typeof tpl.priceInr !== 'number' || !Number.isFinite(tpl.priceInr) || tpl.priceInr <= 0) {
@@ -4215,19 +4225,25 @@ export const adminSendDesignToPrint = onCall(async (req) => {
     }
     unitPriceInr = tpl.priceInr;
   } else {
-    let designTier: 'minimal' | 'designer' | null = null;
-    if (tpl.designTier === 'minimal' || tpl.designTier === 'designer') {
-      designTier = tpl.designTier;
-    } else if (MINIMAL_TEMPLATE_IDS.has(templateId)) {
-      designTier = 'minimal';
-    } else if (typeof tpl.category === 'string' && tpl.category.trim().length > 0) {
-      const lowerCat = tpl.category.toLowerCase();
-      designTier = lowerCat.includes('minimal') || lowerCat.includes('custom upload') ? 'minimal' : 'designer';
+    const overridePrice =
+      cardTechnology === 'qr_only' ? tpl.qrOnlyPriceInr : tpl.qrSmartPriceInr;
+    if (typeof overridePrice === 'number' && Number.isFinite(overridePrice) && overridePrice > 0) {
+      unitPriceInr = overridePrice;
+    } else {
+      let designTier: 'minimal' | 'designer' | null = null;
+      if (tpl.designTier === 'minimal' || tpl.designTier === 'designer') {
+        designTier = tpl.designTier;
+      } else if (MINIMAL_TEMPLATE_IDS.has(templateId)) {
+        designTier = 'minimal';
+      } else if (typeof tpl.category === 'string' && tpl.category.trim().length > 0) {
+        const lowerCat = tpl.category.toLowerCase();
+        designTier = lowerCat.includes('minimal') || lowerCat.includes('custom upload') ? 'minimal' : 'designer';
+      }
+      if (!designTier) {
+        throw new HttpsError('failed-precondition', `Missing designTier on cardTemplates/${templateId}.`);
+      }
+      unitPriceInr = CARD_TIER_PRICING[designTier][cardTechnology];
     }
-    if (!designTier) {
-      throw new HttpsError('failed-precondition', `Missing designTier on cardTemplates/${templateId}.`);
-    }
-    unitPriceInr = CARD_TIER_PRICING[designTier][cardTechnology];
   }
 
   const finalQuantity = alreadyPaid && typeof existingOrderData?.quantity === 'number'

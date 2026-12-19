@@ -1019,6 +1019,8 @@ export const CustomerOverviewPage: React.FC = () => {
           frontDesign={activeDesign.frontDesign}
           backDesign={activeDesign.backDesign}
           orientation={activeDesign.cardOrientation}
+          includeFrontSide={activeDesign.includeFrontSide !== false}
+          includeBackSide={activeDesign.includeBackSide !== false}
           personalInfo={activeProfile?.personalInformation || {}}
           onEditClick={() => navigate('/dashboard/card-design')}
         />

@@ -16,6 +16,8 @@ import type {
 } from '../types';
 
 const TOKEN_TO_FIELD_KEY: Record<string, string> = {
+  '{{FIRST_NAME}}': 'fullName',
+  '{{LAST_NAME}}': 'fullName',
   '{{FULL_NAME}}': 'fullName',
   '{{JOB_TITLE}}': 'jobTitle',
   '{{COMPANY}}': 'companyName',
@@ -56,6 +58,94 @@ const TOKEN_TO_FIELD_KEY: Record<string, string> = {
 };
 
 const TOKEN_REGEX = /\{\{[A-Z0-9_]+\}\}/g;
+
+export interface TemplateFieldOption {
+  label: string;
+  token: string;
+  fontSizePt: number;
+  bold?: boolean;
+  types?: ('all' | ProfileType)[];
+}
+
+export const TEMPLATE_FIELD_OPTIONS: TemplateFieldOption[] = [
+  { label: 'First Name', token: '{{FIRST_NAME}}', fontSizePt: 12, bold: true },
+  { label: 'Last Name', token: '{{LAST_NAME}}', fontSizePt: 12, bold: true },
+  { label: 'Full Name', token: '{{FULL_NAME}}', fontSizePt: 13, bold: true },
+  { label: 'Job Title', token: '{{JOB_TITLE}}', fontSizePt: 8.5, types: ['all', 'adult'] },
+  { label: 'Company', token: '{{COMPANY}}', fontSizePt: 8.5, bold: true, types: ['all', 'adult'] },
+  { label: 'Phone / Mobile', token: '{{MOBILE}}', fontSizePt: 8 },
+  { label: 'Alternate Phone', token: '{{ALTERNATE_MOBILE}}', fontSizePt: 8, types: ['all', 'adult'] },
+  { label: 'WhatsApp', token: '{{WHATSAPP}}', fontSizePt: 8, types: ['all', 'adult'] },
+  { label: 'Email', token: '{{EMAIL}}', fontSizePt: 8, types: ['all', 'adult', 'belongings'] },
+  { label: 'Website', token: '{{WEBSITE}}', fontSizePt: 7.5, types: ['all', 'adult'] },
+  { label: 'Category', token: '{{BUSINESS_CATEGORY}}', fontSizePt: 8, types: ['all', 'adult'] },
+  { label: 'City / State', token: '{{CITY_STATE}}', fontSizePt: 7.5 },
+  { label: 'Address', token: '{{ADDRESS}}', fontSizePt: 7.5, types: ['all', 'adult'] },
+  { label: 'Blood Group', token: '{{BLOOD_GROUP}}', fontSizePt: 8.5, bold: true, types: ['all', 'adult', 'kids'] },
+  { label: 'Emergency Name', token: '{{EMERGENCY_NAME}}', fontSizePt: 8, types: ['all', 'adult', 'kids'] },
+  { label: 'Emergency Phone', token: '{{EMERGENCY_PHONE}}', fontSizePt: 8, types: ['all', 'adult', 'kids'] },
+  { label: 'Parent Name', token: '{{PARENT_NAME}}', fontSizePt: 8.5, bold: true, types: ['all', 'kids'] },
+  { label: 'Parent Mobile', token: '{{PARENT_MOBILE}}', fontSizePt: 8.5, types: ['all', 'kids'] },
+  { label: 'School / Class', token: '{{SCHOOL_CLASS}}', fontSizePt: 8, types: ['all', 'kids'] },
+  { label: 'Allergies / Medical', token: '{{ALLERGIES}}', fontSizePt: 7.5, types: ['all', 'kids', 'pets'] },
+  { label: 'Pet Type', token: '{{PET_TYPE}}', fontSizePt: 8.5, types: ['all', 'pets'] },
+  { label: 'Breed', token: '{{BREED}}', fontSizePt: 8, types: ['all', 'pets'] },
+  { label: 'Microchip ID', token: '{{MICROCHIP_ID}}', fontSizePt: 7.5, types: ['all', 'pets'] },
+  { label: 'Owner Name', token: '{{OWNER_NAME}}', fontSizePt: 8.5, bold: true, types: ['all', 'pets'] },
+  { label: 'Owner Mobile', token: '{{OWNER_MOBILE}}', fontSizePt: 8.5, types: ['all', 'pets'] },
+  { label: 'Vet Phone', token: '{{VET_PHONE}}', fontSizePt: 8, types: ['all', 'pets'] },
+  { label: 'Item Category', token: '{{ITEM_CATEGORY}}', fontSizePt: 8.5, types: ['all', 'belongings'] },
+  { label: 'Brand / Model', token: '{{BRAND_MODEL}}', fontSizePt: 8.5, types: ['all', 'belongings'] },
+  { label: 'Serial / Tag ID', token: '{{SERIAL_NUMBER}}', fontSizePt: 7.5, types: ['all', 'belongings'] },
+  { label: 'Finder Notes', token: '{{FINDER_NOTES}}', fontSizePt: 7.5, types: ['all', 'belongings'] },
+];
+
+export function filterTemplateFieldOptions(profileType?: 'all' | ProfileType): TemplateFieldOption[] {
+  return TEMPLATE_FIELD_OPTIONS.filter(
+    (t) => !profileType || profileType === 'all' || !t.types || t.types.includes(profileType)
+  );
+}
+
+function getReadableTextColorForBg(bgHex?: string): string {
+  const clean = (bgHex || '').replace('#', '').trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return '#FFFFFF';
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.62 ? '#0B1D3A' : '#FFFFFF';
+}
+
+export function buildTemplateFieldElements(
+  selectedTokens: string[],
+  backgroundColor?: string,
+  idPrefix = 'tpl_el'
+): CardTextElement[] {
+  const uniqueTokens = Array.from(new Set(selectedTokens));
+  const textColor = getReadableTextColorForBg(backgroundColor);
+  const maxPerCol = 6;
+  return uniqueTokens.map((token, idx) => {
+    const opt = TEMPLATE_FIELD_OPTIONS.find((o) => o.token === token);
+    const col = Math.floor(idx / maxPerCol);
+    const row = idx % maxPerCol;
+    const xPct = col === 0 ? 8 : Math.min(54, 8 + col * 42);
+    const yPct = Math.min(82, 16 + row * 11);
+    return {
+      id: `${idPrefix}_${idx}_${token.replace(/[^A-Z0-9]/g, '').toLowerCase()}`,
+      text: token,
+      xPct,
+      yPct,
+      maxWidthPct: col === 0 && uniqueTokens.length <= maxPerCol ? 82 : 42,
+      fontSizePt: opt?.fontSizePt ?? 9,
+      fontFamily: 'Plus Jakarta Sans',
+      fontWeight: opt?.bold ? 'bold' : 'normal',
+      fontStyle: 'normal',
+      textDecoration: 'none',
+      color: textColor,
+      align: 'left',
+    };
+  });
+}
 
 /**
  * Combines stored profile personalInformation with account-level UserRecord fallbacks
@@ -111,6 +201,12 @@ export function hasRealProfileValueForToken(
 ): boolean {
   const trim = (v?: string) => (v || '').trim();
   switch (token) {
+    case '{{FIRST_NAME}}':
+      return Boolean(trim(info.fullName));
+    case '{{LAST_NAME}}': {
+      const parts = trim(info.fullName).split(/\s+/).filter(Boolean);
+      return parts.length > 1;
+    }
     case '{{FULL_NAME}}':
       return Boolean(trim(info.fullName));
     case '{{JOB_TITLE}}':

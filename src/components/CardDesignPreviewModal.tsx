@@ -11,6 +11,8 @@ interface CardDesignPreviewModalProps {
   frontDesign: CardSideDesign;
   backDesign: CardSideDesign;
   orientation: 'landscape' | 'vertical';
+  includeFrontSide?: boolean;
+  includeBackSide?: boolean;
   personalInfo: Partial<PersonalInformation>;
   actualQrPng?: string;
   onEditClick?: () => void;
@@ -24,6 +26,8 @@ export const CardDesignPreviewModal: React.FC<CardDesignPreviewModalProps> = ({
   frontDesign,
   backDesign,
   orientation,
+  includeFrontSide = true,
+  includeBackSide = true,
   personalInfo,
   actualQrPng,
   onEditClick,
@@ -32,6 +36,10 @@ export const CardDesignPreviewModal: React.FC<CardDesignPreviewModalProps> = ({
   const [flippedToBack, setFlippedToBack] = useState(false);
 
   if (!open) return null;
+
+  const showFront = includeFrontSide || !includeBackSide;
+  const showBack = includeBackSide;
+  const showBoth = showFront && showBack;
 
   return (
     <div
@@ -53,26 +61,28 @@ export const CardDesignPreviewModal: React.FC<CardDesignPreviewModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden sm:flex items-center gap-1 p-1 rounded-lg bg-white/10 text-xs">
-              <button
-                type="button"
-                onClick={() => setViewMode('both')}
-                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
-                  viewMode === 'both' ? 'bg-white text-[#18142C]' : 'text-slate-200 hover:text-white'
-                }`}
-              >
-                Front &amp; Back
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('flip')}
-                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
-                  viewMode === 'flip' ? 'bg-white text-[#18142C]' : 'text-slate-200 hover:text-white'
-                }`}
-              >
-                Flip Card
-              </button>
-            </div>
+            {showBoth && (
+              <div className="hidden sm:flex items-center gap-1 p-1 rounded-lg bg-white/10 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('both')}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                    viewMode === 'both' ? 'bg-white text-[#18142C]' : 'text-slate-200 hover:text-white'
+                  }`}
+                >
+                  Front &amp; Back
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('flip')}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                    viewMode === 'flip' ? 'bg-white text-[#18142C]' : 'text-slate-200 hover:text-white'
+                  }`}
+                >
+                  Flip Card
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -87,28 +97,45 @@ export const CardDesignPreviewModal: React.FC<CardDesignPreviewModalProps> = ({
         {/* Modal Content */}
         <div className="p-5 sm:p-7 space-y-6 bg-slate-50/70">
           {/* Mobile View Switcher */}
-          <div className="flex sm:hidden items-center justify-center gap-1 p-1 rounded-xl bg-slate-200/80 text-xs">
-            <button
-              type="button"
-              onClick={() => setViewMode('both')}
-              className={`flex-1 py-2 rounded-lg font-semibold ${
-                viewMode === 'both' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              Front &amp; Back
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('flip')}
-              className={`flex-1 py-2 rounded-lg font-semibold ${
-                viewMode === 'flip' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              Flip View
-            </button>
-          </div>
+          {showBoth && (
+            <div className="flex sm:hidden items-center justify-center gap-1 p-1 rounded-xl bg-slate-200/80 text-xs">
+              <button
+                type="button"
+                onClick={() => setViewMode('both')}
+                className={`flex-1 py-2 rounded-lg font-semibold ${
+                  viewMode === 'both' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Front &amp; Back
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('flip')}
+                className={`flex-1 py-2 rounded-lg font-semibold ${
+                  viewMode === 'flip' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Flip View
+              </button>
+            </div>
+          )}
 
-          {viewMode === 'both' ? (
+          {!showBoth ? (
+            <div className="max-w-lg mx-auto bg-white border border-[#E9E4F5] rounded-2xl p-5 sm:p-6 space-y-3 shadow-xs">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#18142C]">
+                <span>{showFront ? 'Front Side Only' : 'Back Side Only'}</span>
+                <span className="font-mono text-[11px] text-slate-400">Finished Look</span>
+              </div>
+              <div className="py-2">
+                <CardCanvasPreview
+                  side={showFront ? frontDesign : backDesign}
+                  orientation={orientation}
+                  personalInfo={personalInfo}
+                  actualQrPng={(showFront ? frontDesign.showQrSlot : backDesign.showQrSlot) ? actualQrPng : undefined}
+                />
+              </div>
+            </div>
+          ) : viewMode === 'both' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
               <div className="bg-white border border-[#E9E4F5] rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
                 <div className="flex items-center justify-between text-xs font-semibold text-[#18142C]">

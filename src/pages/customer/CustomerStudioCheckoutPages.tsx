@@ -206,7 +206,7 @@ const DEFAULT_STARTER_TEMPLATE =
 
 // 6. Business Card Design Studio (85.6 x 54 mm + Non-Scannable QR Placeholder)
 export const CustomerCardStudioPage: React.FC = () => {
-  const { userRecord } = useAuth();
+  const { userRecord, appSettings } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -238,6 +238,8 @@ export const CustomerCardStudioPage: React.FC = () => {
   const [selectedTpl, setSelectedTpl] = useState<CardTemplateRecord>(DEFAULT_STARTER_TEMPLATE);
   const [cardTechnology, setCardTechnology] = useState<CardTechnologyType>('qr_smart');
   const [activeSide, setActiveSide] = useState<'front' | 'back'>('front');
+  const [includeFrontSide, setIncludeFrontSide] = useState(true);
+  const [includeBackSide, setIncludeBackSide] = useState(true);
   const [orientation, setOrientation] = useState<'landscape' | 'vertical'>('landscape');
   const [frontDesign, setFrontDesign] = useState<CardSideDesign>(() => cloneSide(DEFAULT_STARTER_TEMPLATE.frontSpec));
   const [backDesign, setBackDesign] = useState<CardSideDesign>(() => cloneSide(DEFAULT_STARTER_TEMPLATE.backSpec));
@@ -328,6 +330,12 @@ export const CustomerCardStudioPage: React.FC = () => {
         validSaved.cardTechnology || (validSaved.frontDesign.showNfcIcon ? 'qr_smart' : 'qr_only');
       setCardTechnology(inferredTech);
       setOrientation(validSaved.cardOrientation || 'landscape');
+      const allowBack = matchedTpl.supportsBackSide !== false;
+      const nextBackEnabled = allowBack && validSaved.includeBackSide !== false;
+      const nextFrontEnabled = allowBack ? (validSaved.includeFrontSide !== false || !nextBackEnabled) : true;
+      setIncludeFrontSide(nextFrontEnabled);
+      setIncludeBackSide(nextBackEnabled);
+      setActiveSide(nextFrontEnabled ? 'front' : 'back');
       const hydratedFrontRaw = refreshUneditedSideWithProfileInfo(validSaved.frontDesign, effInfo);
       const hydratedFront =
         matchedTpl.frontSpec.mediaClipCircle && !hydratedFrontRaw.mediaClipCircle
@@ -348,6 +356,12 @@ export const CustomerCardStudioPage: React.FC = () => {
         validLocalDraft.cardTechnology || (validLocalDraft.frontDesign.showNfcIcon ? 'qr_smart' : 'qr_only');
       setCardTechnology(inferredTech);
       setOrientation(validLocalDraft.cardOrientation || 'landscape');
+      const draftAllowBack = matchedTpl.supportsBackSide !== false;
+      const draftBackEnabled = draftAllowBack && validLocalDraft.includeBackSide !== false;
+      const draftFrontEnabled = draftAllowBack ? (validLocalDraft.includeFrontSide !== false || !draftBackEnabled) : true;
+      setIncludeFrontSide(draftFrontEnabled);
+      setIncludeBackSide(draftBackEnabled);
+      setActiveSide(draftFrontEnabled ? 'front' : 'back');
       const hydratedFrontRaw = refreshUneditedSideWithProfileInfo(validLocalDraft.frontDesign, effInfo);
       const hydratedFront =
         matchedTpl.frontSpec.mediaClipCircle && !hydratedFrontRaw.mediaClipCircle
@@ -368,6 +382,12 @@ export const CustomerCardStudioPage: React.FC = () => {
         validSaved.cardTechnology || (validSaved.frontDesign.showNfcIcon ? 'qr_smart' : 'qr_only');
       setCardTechnology(inferredTech);
       setOrientation(validSaved.cardOrientation || 'landscape');
+      const savedAllowBack = matchedTpl.supportsBackSide !== false;
+      const savedBackEnabled = savedAllowBack && validSaved.includeBackSide !== false;
+      const savedFrontEnabled = savedAllowBack ? (validSaved.includeFrontSide !== false || !savedBackEnabled) : true;
+      setIncludeFrontSide(savedFrontEnabled);
+      setIncludeBackSide(savedBackEnabled);
+      setActiveSide(savedFrontEnabled ? 'front' : 'back');
       const hydratedFrontRaw = refreshUneditedSideWithProfileInfo(validSaved.frontDesign, effInfo);
       const hydratedFront =
         matchedTpl.frontSpec.mediaClipCircle && !hydratedFrontRaw.mediaClipCircle
@@ -383,6 +403,9 @@ export const CustomerCardStudioPage: React.FC = () => {
       const firstTpl = defaultFallback;
       setSelectedTpl(firstTpl);
       setOrientation('landscape');
+      setIncludeFrontSide(true);
+      setIncludeBackSide(firstTpl.supportsBackSide !== false);
+      setActiveSide('front');
       setCardTechnology(firstTpl.frontSpec.showNfcIcon ? 'qr_smart' : 'qr_only');
       const initialFront = populateSideWithProfileInfo(firstTpl.frontSpec, effInfo, 'landscape');
       const initialBack = populateSideWithProfileInfo(firstTpl.backSpec, effInfo, 'landscape');
@@ -499,15 +522,20 @@ export const CustomerCardStudioPage: React.FC = () => {
   // Persist current Studio design (whether template-selected or customized) so Preview matches Studio identically
   useEffect(() => {
     if (!studioReadyRef.current || !effectiveOwnerUid || !selectedProfile || isManagingOtherUser) return;
+    const allowBack = selectedTpl.supportsBackSide !== false;
+    const effBack = allowBack && includeBackSide;
+    const effFront = allowBack ? (includeFrontSide || !effBack) : true;
     saveActiveStudioDraft(effectiveOwnerUid, selectedProfile.profileId, {
       templateId: selectedTpl.templateId,
       templateName: selectedTpl.name,
       cardTechnology,
       cardOrientation: orientation,
+      includeFrontSide: effFront,
+      includeBackSide: effBack,
       frontDesign,
       backDesign,
     });
-  }, [effectiveOwnerUid, isManagingOtherUser, selectedProfile, selectedTpl, cardTechnology, orientation, frontDesign, backDesign]);
+  }, [effectiveOwnerUid, isManagingOtherUser, selectedProfile, selectedTpl, cardTechnology, orientation, includeFrontSide, includeBackSide, frontDesign, backDesign]);
 
   // Automatically fetch user photo when profile switcher changes (unless custom uploaded or avatar hidden)
   useEffect(() => {
@@ -548,7 +576,31 @@ export const CustomerCardStudioPage: React.FC = () => {
 
   const effectiveProfileInfo = buildEffectiveProfileInfo(selectedProfile, effectiveOwnerUser);
   const recommendedTemplateForProfile = selectDefaultTemplateForProfile(selectedProfile, templates);
-  const studioPricing = resolveCardPricing(selectedTpl, cardTechnology);
+  const studioPricing = resolveCardPricing(selectedTpl, cardTechnology, appSettings.cardPricingTiers);
+
+  const templateAllowsBack = selectedTpl.supportsBackSide !== false;
+  const effectiveIncludeBack = templateAllowsBack && includeBackSide;
+  const effectiveIncludeFront = templateAllowsBack ? (includeFrontSide || !effectiveIncludeBack) : true;
+
+  const handleToggleIncludeFront = (checked: boolean) => {
+    if (!checked && !effectiveIncludeBack) return;
+    setIncludeFrontSide(checked);
+    if (!checked && activeSide === 'front') {
+      setActiveSide('back');
+      setSelectedTarget(null);
+      setEditingTextId(null);
+    }
+  };
+
+  const handleToggleIncludeBack = (checked: boolean) => {
+    if (!checked && !effectiveIncludeFront) return;
+    setIncludeBackSide(checked);
+    if (!checked && activeSide === 'back') {
+      setActiveSide('front');
+      setSelectedTarget(null);
+      setEditingTextId(null);
+    }
+  };
 
   const handleSelectTechnology = (nextTech: CardTechnologyType) => {
     setCardTechnology(nextTech);
@@ -602,13 +654,20 @@ export const CustomerCardStudioPage: React.FC = () => {
 
     setFrontDesign(nextFront);
     setBackDesign(nextBack);
+    const tplAllowsBack = tpl.supportsBackSide !== false;
+    setIncludeFrontSide(true);
+    setIncludeBackSide(tplAllowsBack);
+    if (!tplAllowsBack && activeSide === 'back') {
+      setActiveSide('front');
+    }
     if (tpl.pricingMode === 'fixed_pack') {
       setCardTechnology('qr_only');
     }
     if (enterCustomMode) {
       setMode('custom');
     }
-    const activeElements = activeSide === 'front' ? nextFront.elements : nextBack.elements;
+    const nextActiveSide = tplAllowsBack ? activeSide : 'front';
+    const activeElements = nextActiveSide === 'front' ? nextFront.elements : nextBack.elements;
     setSelectedTarget(
       (enterCustomMode || mode === 'custom') && activeElements[0]
         ? { kind: 'text', id: activeElements[0].id }
@@ -658,6 +717,8 @@ export const CustomerCardStudioPage: React.FC = () => {
     setFrontDesign(nextFront);
     setBackDesign(nextBack);
     setOrientation('landscape');
+    setIncludeFrontSide(true);
+    setIncludeBackSide(baseTpl.supportsBackSide !== false);
     setActiveSide('front');
     setSelectedTarget(null);
     setEditingTextId(null);
@@ -1552,6 +1613,8 @@ export const CustomerCardStudioPage: React.FC = () => {
         frontDesign,
         backDesign,
         cardOrientation: orientation,
+        includeFrontSide: effectiveIncludeFront,
+        includeBackSide: effectiveIncludeBack,
         dimensions: orientation === 'vertical' ? '54x85.6mm' : '85.6x54mm',
         bleed: '3mm',
         approved: false,
@@ -1621,6 +1684,8 @@ export const CustomerCardStudioPage: React.FC = () => {
         frontDesign,
         backDesign,
         cardOrientation: orientation,
+        includeFrontSide: effectiveIncludeFront,
+        includeBackSide: effectiveIncludeBack,
         dimensions: orientation === 'vertical' ? '54x85.6mm' : '85.6x54mm',
         bleed: '3mm',
         approved: nextApproved,
@@ -1691,6 +1756,8 @@ export const CustomerCardStudioPage: React.FC = () => {
         frontDesign,
         backDesign,
         cardOrientation: orientation,
+        includeFrontSide: effectiveIncludeFront,
+        includeBackSide: effectiveIncludeBack,
         dimensions: orientation === 'vertical' ? '54x85.6mm' : '85.6x54mm',
         bleed: '3mm',
         approved: true,
@@ -2135,7 +2202,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                 className="px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-[#18142C] bg-white min-w-[200px]"
               >
                 {allDropdownTemplates.map((tpl) => {
-                  const p = resolveCardPricing(tpl, cardTechnology);
+                  const p = resolveCardPricing(tpl, cardTechnology, appSettings.cardPricingTiers);
                   return (
                     <option key={tpl.templateId} value={tpl.templateId}>
                       {tpl.isDefault ? '★ ' : ''}
@@ -2191,41 +2258,78 @@ export const CustomerCardStudioPage: React.FC = () => {
           {/* Left Panel: Interactive Live 85.6 x 54 mm Canvas + Quick Format Bar */}
           <div className="lg:col-span-7 bg-white border border-[#E9E4F5] rounded-2xl p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveSide('front');
-                    setSelectedTarget(
-                      mode === 'custom' && frontDesign.elements[0]
-                        ? { kind: 'text', id: frontDesign.elements[0].id }
-                        : null
-                    );
-                    setEditingTextId(null);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md ${
-                    activeSide === 'front' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
-                  }`}
-                >
-                  Front Side
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveSide('back');
-                    setSelectedTarget(
-                      mode === 'custom' && backDesign.elements[0]
-                        ? { kind: 'text', id: backDesign.elements[0].id }
-                        : null
-                    );
-                    setEditingTextId(null);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md ${
-                    activeSide === 'back' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
-                  }`}
-                >
-                  Back Side
-                </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  {effectiveIncludeFront && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSide('front');
+                        setSelectedTarget(
+                          mode === 'custom' && frontDesign.elements[0]
+                            ? { kind: 'text', id: frontDesign.elements[0].id }
+                            : null
+                        );
+                        setEditingTextId(null);
+                      }}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md ${
+                        activeSide === 'front' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
+                      }`}
+                    >
+                      Front Side
+                    </button>
+                  )}
+                  {effectiveIncludeBack && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSide('back');
+                        setSelectedTarget(
+                          mode === 'custom' && backDesign.elements[0]
+                            ? { kind: 'text', id: backDesign.elements[0].id }
+                            : null
+                        );
+                        setEditingTextId(null);
+                      }}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md ${
+                        activeSide === 'back' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
+                      }`}
+                    >
+                      Back Side
+                    </button>
+                  )}
+                </div>
+
+                {templateAllowsBack && (
+                  <div className="inline-flex items-center gap-3 px-2.5 py-1.5 rounded-lg border border-[#E9E4F5] bg-[#FAF9FE] text-xs font-semibold text-slate-700">
+                    <label
+                      className={`inline-flex items-center gap-1.5 ${!effectiveIncludeBack ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                      title={!effectiveIncludeBack ? 'At least one side must remain selected' : 'Include Front Side'}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={effectiveIncludeFront}
+                        disabled={!effectiveIncludeBack}
+                        onChange={(e) => handleToggleIncludeFront(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#7C3AED]"
+                      />
+                      <span>Front</span>
+                    </label>
+                    <label
+                      className={`inline-flex items-center gap-1.5 ${!effectiveIncludeFront ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                      title={!effectiveIncludeFront ? 'At least one side must remain selected' : 'Include Back Side (uncheck for Front only)'}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={effectiveIncludeBack}
+                        disabled={!effectiveIncludeFront}
+                        onChange={(e) => handleToggleIncludeBack(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#7C3AED]"
+                      />
+                      <span>Back</span>
+                    </label>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -2855,24 +2959,28 @@ export const CustomerCardStudioPage: React.FC = () => {
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <div className="flex items-center gap-0.5 p-0.5 bg-white border border-[#E9E4F5] rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => setActiveSide('front')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                        activeSide === 'front' ? 'bg-[#18142C] text-white' : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      Front ({frontFieldCount})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveSide('back')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                        activeSide === 'back' ? 'bg-[#18142C] text-white' : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      Back ({backFieldCount})
-                    </button>
+                    {effectiveIncludeFront && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveSide('front')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                          activeSide === 'front' ? 'bg-[#18142C] text-white' : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        Front ({frontFieldCount})
+                      </button>
+                    )}
+                    {effectiveIncludeBack && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveSide('back')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                          activeSide === 'back' ? 'bg-[#18142C] text-white' : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        Back ({backFieldCount})
+                      </button>
+                    )}
                   </div>
 
                   <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 text-[11px] font-semibold text-indigo-800 cursor-pointer">
@@ -3124,7 +3232,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-[#18142C] bg-white"
                   >
                     {allDropdownTemplates.map((tpl) => {
-                      const p = resolveCardPricing(tpl, cardTechnology);
+                      const p = resolveCardPricing(tpl, cardTechnology, appSettings.cardPricingTiers);
                       return (
                         <option key={tpl.templateId} value={tpl.templateId}>
                           {tpl.isDefault ? '★ ' : ''}
@@ -3139,7 +3247,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                 <div className="grid grid-cols-2 gap-2.5 max-h-[360px] overflow-y-auto pr-1">
                   {allDropdownTemplates.map((tpl) => {
                     const active = selectedTpl.templateId === tpl.templateId;
-                    const p = resolveCardPricing(tpl, cardTechnology);
+                    const p = resolveCardPricing(tpl, cardTechnology, appSettings.cardPricingTiers);
                     return (
                       <button
                         key={tpl.templateId}
@@ -3177,54 +3285,68 @@ export const CustomerCardStudioPage: React.FC = () => {
                 </div>
 
                 <div className="p-3.5 rounded-xl border border-dashed border-slate-300 bg-[#FAF9FE] space-y-2.5">
-                  <div className="text-xs font-semibold text-[#18142C]">Upload Custom Front &amp; Back Card Artwork</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <label className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#18142C] text-white text-xs font-semibold cursor-pointer hover:bg-[#2A2048]">
-                      <Upload className="h-3.5 w-3.5" />
-                      <span>Upload Front Design</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => handleSideDesignUpload('front', e)}
-                      />
-                    </label>
-                    <label className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold cursor-pointer hover:bg-emerald-800">
-                      <Upload className="h-3.5 w-3.5" />
-                      <span>Upload Back Design</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => handleSideDesignUpload('back', e)}
-                      />
-                    </label>
+                  <div className="text-xs font-semibold text-[#18142C]">
+                    {effectiveIncludeFront && effectiveIncludeBack
+                      ? 'Upload Custom Front & Back Card Artwork'
+                      : effectiveIncludeFront
+                        ? 'Upload Custom Front Card Artwork'
+                        : 'Upload Custom Back Card Artwork'}
+                  </div>
+                  <div className={`grid grid-cols-1 ${effectiveIncludeFront && effectiveIncludeBack ? 'sm:grid-cols-2' : ''} gap-2`}>
+                    {effectiveIncludeFront && (
+                      <label className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#18142C] text-white text-xs font-semibold cursor-pointer hover:bg-[#2A2048]">
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>Upload Front Design</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => handleSideDesignUpload('front', e)}
+                        />
+                      </label>
+                    )}
+                    {effectiveIncludeBack && (
+                      <label className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold cursor-pointer hover:bg-emerald-800">
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>Upload Back Design</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => handleSideDesignUpload('back', e)}
+                        />
+                      </label>
+                    )}
                   </div>
                   <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
                     <div className="text-[11px] font-semibold text-slate-700">
-                      Upload Brand Logo (Front &amp; Back — Separate from Profile Photo)
+                      Upload Brand Logo ({effectiveIncludeFront && effectiveIncludeBack ? 'Front & Back' : effectiveIncludeFront ? 'Front Side' : 'Back Side'} — Separate from Profile Photo)
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <label className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold cursor-pointer hover:bg-slate-50">
-                        <Building2 className="h-3.5 w-3.5 text-[#7C3AED]" />
-                        <span>{frontDesign.logoDataUrl ? 'Replace Front Logo' : 'Upload Front Logo'}</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) => handleLogoUploadForSide('front', e)}
-                        />
-                      </label>
-                      <label className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold cursor-pointer hover:bg-slate-50">
-                        <Building2 className="h-3.5 w-3.5 text-[#7C3AED]" />
-                        <span>{backDesign.logoDataUrl ? 'Replace Back Logo' : 'Upload Back Logo'}</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) => handleLogoUploadForSide('back', e)}
-                        />
-                      </label>
+                    <div className={`grid grid-cols-1 ${effectiveIncludeFront && effectiveIncludeBack ? 'sm:grid-cols-2' : ''} gap-2`}>
+                      {effectiveIncludeFront && (
+                        <label className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold cursor-pointer hover:bg-slate-50">
+                          <Building2 className="h-3.5 w-3.5 text-[#7C3AED]" />
+                          <span>{frontDesign.logoDataUrl ? 'Replace Front Logo' : 'Upload Front Logo'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => handleLogoUploadForSide('front', e)}
+                          />
+                        </label>
+                      )}
+                      {effectiveIncludeBack && (
+                        <label className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold cursor-pointer hover:bg-slate-50">
+                          <Building2 className="h-3.5 w-3.5 text-[#7C3AED]" />
+                          <span>{backDesign.logoDataUrl ? 'Replace Back Logo' : 'Upload Back Logo'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => handleLogoUploadForSide('back', e)}
+                          />
+                        </label>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -3895,6 +4017,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                     </div>
 
                     {/* Front Card Design / Background & Border Box */}
+                    {effectiveIncludeFront && (
                     <div
                       className={`p-3.5 rounded-xl border space-y-3 ${
                         activeSide === 'front' ? 'border-[#7C3AED] bg-[#F3EEFF]/40' : 'border-[#E9E4F5] bg-[#FAF9FE]/60'
@@ -3992,7 +4115,10 @@ export const CustomerCardStudioPage: React.FC = () => {
                       </div>
                     </div>
 
+                    )}
+
                     {/* Back Card Design / Background & Border Box */}
+                    {effectiveIncludeBack && (
                     <div
                       className={`p-3.5 rounded-xl border space-y-3 ${
                         activeSide === 'back' ? 'border-emerald-600 bg-emerald-50/40' : 'border-[#E9E4F5] bg-[#FAF9FE]/60'
@@ -4089,6 +4215,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                         )}
                       </div>
                     </div>
+                    )}
                   </div>
                 )}
 
@@ -4220,8 +4347,10 @@ export const CustomerCardStudioPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {(['front', 'back'] as const).map((sideKey) => {
+                      <div className={`grid grid-cols-1 ${effectiveIncludeFront && effectiveIncludeBack ? 'sm:grid-cols-2' : ''} gap-2.5`}>
+                        {(['front', 'back'] as const)
+                          .filter((sideKey) => (sideKey === 'front' ? effectiveIncludeFront : effectiveIncludeBack))
+                          .map((sideKey) => {
                           const sideData = sideKey === 'front' ? frontDesign : backDesign;
                           const isCurrent = activeSide === sideKey;
                           return (
@@ -4493,7 +4622,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                 <div className="rounded-xl border border-[#E9E4F5] bg-[#FAF9FE]/80 p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-[#18142C]">
-                      Select Card Technology ({studioPricing.designTier === 'minimal' ? 'Minimal' : 'Designer'} Series)
+                      Select Card Technology ({studioPricing.designTierLabel})
                     </span>
                     <span className="font-mono text-xs font-bold text-[#7C3AED] tabular-nums">
                       ₹{studioPricing.unitPriceInr}
@@ -4514,7 +4643,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                         <span className="font-mono text-[#7C3AED]">₹{studioPricing.qrOnlyPriceInr}</span>
                       </div>
                       <div className="text-[10.5px] text-slate-500 mt-0.5">
-                        {studioPricing.designTier === 'minimal' ? 'Basic Minimal ₹499' : 'Designer QR ₹599'}
+                        {studioPricing.designTierLabel} QR ₹{studioPricing.qrOnlyPriceInr}
                       </div>
                     </button>
                     <button
@@ -4531,7 +4660,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                         <span className="font-mono text-[#7C3AED]">₹{studioPricing.qrSmartPriceInr}</span>
                       </div>
                       <div className="text-[10.5px] text-slate-500 mt-0.5">
-                        {studioPricing.designTier === 'minimal' ? 'Minimal Smart ₹999' : 'Designer Smart ₹1,499'}
+                        {studioPricing.designTierLabel} Smart ₹{studioPricing.qrSmartPriceInr}
                       </div>
                     </button>
                   </div>
@@ -4632,6 +4761,12 @@ export const CustomerCardStudioPage: React.FC = () => {
                         found.cardTechnology || (found.frontDesign.showNfcIcon ? 'qr_smart' : 'qr_only')
                       );
                       setOrientation(found.cardOrientation || 'landscape');
+                      const foundAllowsBack = matchedTpl ? matchedTpl.supportsBackSide !== false : true;
+                      const nextBackOk = foundAllowsBack && found.includeBackSide !== false;
+                      const nextFrontOk = foundAllowsBack ? (found.includeFrontSide !== false || !nextBackOk) : true;
+                      setIncludeFrontSide(nextFrontOk);
+                      setIncludeBackSide(nextBackOk);
+                      setActiveSide(nextFrontOk ? 'front' : 'back');
                       setFrontDesign(refreshUneditedSideWithProfileInfo(found.frontDesign, effectiveProfileInfo));
                       setBackDesign(refreshUneditedSideWithProfileInfo(found.backDesign, effectiveProfileInfo));
                       setEditingDesign(found);
@@ -4663,6 +4798,8 @@ export const CustomerCardStudioPage: React.FC = () => {
         frontDesign={frontDesign}
         backDesign={backDesign}
         orientation={orientation}
+        includeFrontSide={effectiveIncludeFront}
+        includeBackSide={effectiveIncludeBack}
         personalInfo={effectiveProfileInfo}
       />
 
@@ -4846,7 +4983,8 @@ export const CustomerCheckoutPage: React.FC = () => {
 
   const checkoutPricing = resolveCardPricing(
     template,
-    design?.cardTechnology || (design?.frontDesign?.showNfcIcon ? 'qr_smart' : 'qr_only')
+    design?.cardTechnology || (design?.frontDesign?.showNfcIcon ? 'qr_smart' : 'qr_only'),
+    appSettings.cardPricingTiers
   );
   const unitPrice = checkoutPricing.unitPriceInr || appSettings.baseCardPriceInr || 999;
   const subtotal = unitPrice * quantity;
@@ -5235,22 +5373,37 @@ export const CustomerCheckoutPage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display font-bold text-base text-[#18142C]">Approved Card Summary</h3>
               <div className="flex items-center gap-1.5">
-                <div className="flex p-0.5 bg-slate-100 rounded-lg text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewSide('front')}
-                    className={`px-2 py-1 rounded font-semibold ${previewSide === 'front' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'}`}
-                  >
-                    Front
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewSide('back')}
-                    className={`px-2 py-1 rounded font-semibold ${previewSide === 'back' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'}`}
-                  >
-                    Back
-                  </button>
-                </div>
+                {(() => {
+                  const ckBack = design.includeBackSide !== false;
+                  const ckFront = design.includeFrontSide !== false || !ckBack;
+                  const ckSide: 'front' | 'back' =
+                    previewSide === 'back' && ckBack ? 'back' : ckFront ? 'front' : 'back';
+                  if (!ckFront || !ckBack) {
+                    return (
+                      <span className="px-2 py-1 rounded bg-slate-100 text-[11px] font-semibold text-slate-700">
+                        {ckFront ? 'Front Only' : 'Back Only'}
+                      </span>
+                    );
+                  }
+                  return (
+                    <div className="flex p-0.5 bg-slate-100 rounded-lg text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewSide('front')}
+                        className={`px-2 py-1 rounded font-semibold ${ckSide === 'front' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'}`}
+                      >
+                        Front
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewSide('back')}
+                        className={`px-2 py-1 rounded font-semibold ${ckSide === 'back' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'}`}
+                      >
+                        Back
+                      </button>
+                    </div>
+                  );
+                })()}
                 <button
                   type="button"
                   onClick={() => setCheckoutPreviewOpen(true)}
@@ -5262,7 +5415,12 @@ export const CustomerCheckoutPage: React.FC = () => {
               </div>
             </div>
             <CardCanvasPreview
-              side={previewSide === 'front' ? design.frontDesign : design.backDesign}
+              side={
+                (previewSide === 'back' && design.includeBackSide !== false) ||
+                (design.includeFrontSide === false && design.includeBackSide !== false)
+                  ? design.backDesign
+                  : design.frontDesign
+              }
               orientation={design.cardOrientation}
               personalInfo={buildEffectiveProfileInfo(profile, userRecord)}
             />
@@ -5328,6 +5486,8 @@ export const CustomerCheckoutPage: React.FC = () => {
         frontDesign={design.frontDesign}
         backDesign={design.backDesign}
         orientation={design.cardOrientation}
+        includeFrontSide={design.includeFrontSide !== false}
+        includeBackSide={design.includeBackSide !== false}
         personalInfo={buildEffectiveProfileInfo(profile, userRecord)}
       />
     </PortalLayout>
@@ -5661,6 +5821,8 @@ export const CustomerOrdersPage: React.FC<{ initialTab?: 'orders' | 'tracking' }
           frontDesign={previewDesign.frontDesign}
           backDesign={previewDesign.backDesign}
           orientation={previewDesign.cardOrientation}
+          includeFrontSide={previewDesign.includeFrontSide !== false}
+          includeBackSide={previewDesign.includeBackSide !== false}
           personalInfo={previewProfileInfo}
           actualQrPng={previewOrderQr}
         />

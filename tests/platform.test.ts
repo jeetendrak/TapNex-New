@@ -60,13 +60,19 @@ import {
 } from '../src/lib/cardLayout';
 import {
   buildEffectiveProfileInfo,
+  buildTemplateFieldElements,
   doesSideContainField,
+  filterTemplateFieldOptions,
   getNextCleanCardTextSlot,
   populateSideWithProfileInfo,
   refreshUneditedSideWithProfileInfo,
   selectDefaultTemplateForProfile,
 } from '../src/lib/cardProfileSync';
-import { resolveCardPricing } from '../src/lib/pricing';
+import {
+  mergePricingModes,
+  mergePricingTiers,
+  resolveCardPricing,
+} from '../src/lib/pricing';
 import { validateGatewayCredentials } from '../src/lib/gatewayValidation';
 import {
   normalizeHexColor,
@@ -1533,6 +1539,118 @@ describe('Smart Safety Tags Shop, Multi-Profile Types, Auto-Slugs & Family Reuse
     const shopDog = DEFAULT_SHOP_PRODUCTS.find((p) => p.productId === 'prod-pet-collar-tag')!;
     expect(shopHelmet.priceInr).toBe(299);
     expect(shopDog.priceInr).toBe(599);
+  });
+
+  it('honors per-template QR/Smart prices, legacy priceInr edits (e.g. 500), and custom SuperAdmin tiers & modes', () => {
+    const blueGradient = DEFAULT_CARD_TEMPLATES.find((t) => t.templateId === 'blue-gradient')!;
+
+    // Legacy case: SuperAdmin previously changed only `priceInr` to 500 on a Designer template
+    const legacyEdited = { ...blueGradient, designTier: 'designer', priceInr: 500 };
+    expect(resolveCardPricing(legacyEdited, 'qr_only').unitPriceInr).toBe(500);
+    expect(resolveCardPricing(legacyEdited, 'qr_smart').unitPriceInr).toBe(1499);
+
+    // Explicit per-template override prices
+    const explicitEdited = {
+      ...blueGradient,
+      designTier: 'designer',
+      designTierLabel: 'Signature Edition',
+      pricingMode: 'card_tiers' as const,
+      pricingModeLabel: 'Custom Tiered Pricing',
+      priceInr: 500,
+      qrOnlyPriceInr: 500,
+      qrSmartPriceInr: 1299,
+    };
+    const resolvedQr = resolveCardPricing(explicitEdited, 'qr_only');
+    const resolvedSmart = resolveCardPricing(explicitEdited, 'qr_smart');
+    expect(resolvedQr.unitPriceInr).toBe(500);
+    expect(resolvedQr.designTierLabel).toBe('Signature Edition');
+    expect(resolvedQr.pricingModeLabel).toBe('Custom Tiered Pricing');
+    expect(resolvedSmart.unitPriceInr).toBe(1299);
+
+    // Custom global pricing tiers & modes catalog helpers
+    const tiers = mergePricingTiers([
+      { id: 'minimal', label: 'Minimal Design', qrOnlyPriceInr: 499, qrSmartPriceInr: 999 },
+      { id: 'vip-metal', label: 'VIP Metal', qrOnlyPriceInr: 1200, qrSmartPriceInr: 2499 },
+      { id: '', label: 'Invalid Empty ID', qrOnlyPriceInr: 100, qrSmartPriceInr: 200 },
+    ]);
+    expect(tiers).toHaveLength(2);
+    const vipTemplate = { ...blueGradient, designTier: 'vip-metal', priceInr: 0 };
+    expect(resolveCardPricing(vipTemplate, 'qr_only', tiers).unitPriceInr).toBe(1200);
+    expect(resolveCardPricing(vipTemplate, 'qr_smart', tiers).unitPriceInr).toBe(2499);
+    expect(resolveCardPricing(vipTemplate, 'qr_only', tiers).designTierLabel).toBe('VIP Metal');
+
+    const modes = mergePricingModes([
+      { id: 'card_tiers', label: 'Card Tiers (QR / Smart Card)', kind: 'card_tiers' },
+      { id: 'bundle_event', label: 'Event Badge Pack', kind: 'fixed_pack' },
+    ]);
+    expect(modes).toHaveLength(2);
+    expect(modes[1].kind).toBe('fixed_pack');
+
+    // Verify firestore.rules permits all new template & settings pricing fields
+    const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    for (const field of [
+      'designTierLabel',
+      'pricingModeLabel',
+      'qrOnlyPriceInr',
+      'qrSmartPriceInr',
+      'cardPricingTiers',
+      'cardPricingModes',
+    ]) {
+      expect(rules).toContain(`'${field}'`);
+    }
+  });
+
+  it('builds blank templates by default and toggles FIRST_NAME, LAST_NAME, and phone fields cleanly', () => {
+    expect(buildTemplateFieldElements([], '#0B1D3A')).toEqual([]);
+
+    const darkEls = buildTemplateFieldElements(['{{FIRST_NAME}}', '{{MOBILE}}'], '#0B1D3A', 't');
+    expect(darkEls).toHaveLength(2);
+    expect(darkEls[0].text).toBe('{{FIRST_NAME}}');
+    expect(darkEls[0].color).toBe('#FFFFFF');
+    expect(darkEls[1].text).toBe('{{MOBILE}}');
+    expect(darkEls[1].yPct).toBeGreaterThan(darkEls[0].yPct);
+
+    const lightEls = buildTemplateFieldElements(['{{FIRST_NAME}}'], '#FFFFFF', 't');
+    expect(lightEls[0].color).toBe('#0B1D3A');
+
+    expect(resolveCardTokens('{{FIRST_NAME}} | {{LAST_NAME}}', { fullName: 'Jeetendra Kulkarni' })).toBe(
+      'Jeetendra | Kulkarni'
+    );
+    expect(resolveCardTokens('{{FIRST_NAME}}', { fullName: '' })).toBe('First Name');
+    expect(resolveCardTokens('{{LAST_NAME}}', { fullName: 'Pluto' })).toBe('');
+
+    const kidsOptions = filterTemplateFieldOptions('kids');
+    expect(kidsOptions.some((o) => o.token === '{{FIRST_NAME}}')).toBe(true);
+    expect(kidsOptions.some((o) => o.token === '{{PARENT_MOBILE}}')).toBe(true);
+    expect(kidsOptions.some((o) => o.token === '{{BREED}}')).toBe(false);
+  });
+
+  it('persists Front/Back side flags in studio drafts and allows them in firestore.rules', () => {
+    const sampleTpl = DEFAULT_CARD_TEMPLATES[0];
+    const resolved = resolveEffectiveCardDesign({
+      savedDesign: null,
+      savedTimestampMs: 0,
+      localDraft: {
+        profileId: 'prof_1',
+        templateId: sampleTpl.templateId,
+        templateName: sampleTpl.name,
+        cardOrientation: 'landscape',
+        includeFrontSide: true,
+        includeBackSide: false,
+        frontDesign: sampleTpl.frontSpec,
+        backDesign: sampleTpl.backSpec,
+        updatedMs: Date.now(),
+      },
+      uid: 'uid_1',
+      profileId: 'prof_1',
+    });
+    expect(resolved?.includeFrontSide).toBe(true);
+    expect(resolved?.includeBackSide).toBe(false);
+
+    const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    expect(rules).toContain("'supportsBackSide'");
+    expect(rules).toContain("'includeFrontSide'");
+    expect(rules).toContain("'includeBackSide'");
   });
 
   it('auto-matches Dog & Helmet Round templates, preserves editable artwork, and auto-fills & updates Pluto', () => {

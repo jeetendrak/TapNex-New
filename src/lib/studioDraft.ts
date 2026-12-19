@@ -6,6 +6,8 @@ export interface ActiveStudioDraft {
   templateName: string;
   cardTechnology?: CardTechnologyType;
   cardOrientation: 'landscape' | 'vertical';
+  includeFrontSide?: boolean;
+  includeBackSide?: boolean;
   frontDesign: CardSideDesign;
   backDesign: CardSideDesign;
   updatedMs: number;
@@ -82,6 +84,8 @@ export function resolveEffectiveCardDesign(params: {
       frontDesign: localDraft.frontDesign,
       backDesign: localDraft.backDesign,
       cardOrientation: localDraft.cardOrientation,
+      includeFrontSide: localDraft.includeFrontSide !== false,
+      includeBackSide: localDraft.includeBackSide !== false,
       dimensions: localDraft.cardOrientation === 'vertical' ? '54x85.6mm' : '85.6x54mm',
       bleed: '3mm',
       approved: false,

@@ -331,13 +331,30 @@ export interface CardSideDesign {
 export type CardDesignTier = 'minimal' | 'designer';
 export type CardTechnologyType = 'qr_only' | 'qr_smart';
 
+export interface CardPricingTierOption {
+  id: string;
+  label: string;
+  qrOnlyPriceInr: number;
+  qrSmartPriceInr: number;
+}
+
+export interface CardPricingModeOption {
+  id: string;
+  label: string;
+  kind: 'card_tiers' | 'fixed_pack';
+}
+
 export interface CardTemplateRecord {
   templateId: string;
   name: string;
   category?: string;
   profileType?: ProfileType | 'all';
-  designTier?: CardDesignTier;
+  designTier?: CardDesignTier | string;
+  designTierLabel?: string;
   pricingMode?: 'card_tiers' | 'fixed_pack';
+  pricingModeLabel?: string;
+  qrOnlyPriceInr?: number;
+  qrSmartPriceInr?: number;
   packNote?: string;
   tagKeywords?: string[];
   description?: string;
@@ -346,6 +363,7 @@ export interface CardTemplateRecord {
   active: boolean;
   isDefault?: boolean;
   supportsVertical?: boolean;
+  supportsBackSide?: boolean;
   frontSpec: CardSideDesign;
   backSpec: CardSideDesign;
   updatedAt?: unknown;
@@ -361,6 +379,8 @@ export interface CardDesignRecord {
   frontDesign: CardSideDesign;
   backDesign: CardSideDesign;
   cardOrientation: 'landscape' | 'vertical';
+  includeFrontSide?: boolean;
+  includeBackSide?: boolean;
   dimensions: '85.6x54mm' | '54x85.6mm';
   bleed: '3mm';
   approved: boolean;
@@ -589,6 +609,8 @@ export interface AppSettingsRecord {
   shippingFeeInr: number;
   inactiveProfileMessage: string;
   paymentGateways?: Record<PaymentGatewayId, PaymentGatewayConfig>;
+  cardPricingTiers?: CardPricingTierOption[];
+  cardPricingModes?: CardPricingModeOption[];
   updatedAt: unknown;
 }
 

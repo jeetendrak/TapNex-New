@@ -33,7 +33,13 @@ export function resolveCardTokens(text: string, info: Partial<PersonalInformatio
   const baseAddress = info.businessAddress || info.personalAddress || '';
   const fullAddress = [baseAddress, info.city, info.state, info.pinCode].filter(Boolean).join(', ');
   const plainBio = stripHtmlToPlainText(info.shortBio);
+  const trimmedFullName = (info.fullName || '').trim();
+  const nameParts = trimmedFullName ? trimmedFullName.split(/\s+/) : [];
+  const firstName = nameParts[0] || 'First Name';
+  const lastName = trimmedFullName ? nameParts.slice(1).join(' ') : 'Last Name';
   return text
+    .replace(/\{\{FIRST_NAME\}\}/g, firstName)
+    .replace(/\{\{LAST_NAME\}\}/g, lastName)
     .replace(/\{\{FULL_NAME\}\}/g, info.fullName || 'Your Name')
     .replace(/\{\{JOB_TITLE\}\}/g, info.jobTitle || 'Your Designation')
     .replace(/\{\{COMPANY\}\}/g, info.companyName || 'Your Company Name')
@@ -460,21 +466,8 @@ export async function generatePrintReadyPdfBlob(params: {
   const pageW = +(trim.width + CARD_BLEED_MM * 2).toFixed(2);
   const pageH = +(trim.height + CARD_BLEED_MM * 2).toFixed(2);
 
-  const frontCanvas = await renderCardSideToCanvas({
-    side: params.design.frontDesign,
-    orientation: params.design.cardOrientation,
-    info: params.info,
-    qrPngDataUrl: params.design.frontDesign.showQrSlot ? params.qrPngDataUrl : undefined,
-    includeProofGuides: params.includeProofGuides,
-  });
-
-  const backCanvas = await renderCardSideToCanvas({
-    side: params.design.backDesign,
-    orientation: params.design.cardOrientation,
-    info: params.info,
-    qrPngDataUrl: params.design.backDesign.showQrSlot ? params.qrPngDataUrl : undefined,
-    includeProofGuides: params.includeProofGuides,
-  });
+  const includeFront = params.design.includeFrontSide !== false || params.design.includeBackSide === false;
+  const includeBack = params.design.includeBackSide !== false;
 
   const pdf = new jsPDF({
     orientation: isVertical ? 'portrait' : 'landscape',
@@ -483,14 +476,35 @@ export async function generatePrintReadyPdfBlob(params: {
     compress: true,
   });
 
-  // Page 1: Front
-  pdf.addImage(frontCanvas.toDataURL('image/png'), 'PNG', 0, 0, pageW, pageH, undefined, 'FAST');
-  drawCropMarks(pdf, trim.width, trim.height, CARD_BLEED_MM);
+  let addedFirstPage = false;
 
-  // Page 2: Back
-  pdf.addPage([pageW, pageH], isVertical ? 'portrait' : 'landscape');
-  pdf.addImage(backCanvas.toDataURL('image/png'), 'PNG', 0, 0, pageW, pageH, undefined, 'FAST');
-  drawCropMarks(pdf, trim.width, trim.height, CARD_BLEED_MM);
+  if (includeFront) {
+    const frontCanvas = await renderCardSideToCanvas({
+      side: params.design.frontDesign,
+      orientation: params.design.cardOrientation,
+      info: params.info,
+      qrPngDataUrl: params.design.frontDesign.showQrSlot ? params.qrPngDataUrl : undefined,
+      includeProofGuides: params.includeProofGuides,
+    });
+    pdf.addImage(frontCanvas.toDataURL('image/png'), 'PNG', 0, 0, pageW, pageH, undefined, 'FAST');
+    drawCropMarks(pdf, trim.width, trim.height, CARD_BLEED_MM);
+    addedFirstPage = true;
+  }
+
+  if (includeBack) {
+    const backCanvas = await renderCardSideToCanvas({
+      side: params.design.backDesign,
+      orientation: params.design.cardOrientation,
+      info: params.info,
+      qrPngDataUrl: params.design.backDesign.showQrSlot ? params.qrPngDataUrl : undefined,
+      includeProofGuides: params.includeProofGuides,
+    });
+    if (addedFirstPage) {
+      pdf.addPage([pageW, pageH], isVertical ? 'portrait' : 'landscape');
+    }
+    pdf.addImage(backCanvas.toDataURL('image/png'), 'PNG', 0, 0, pageW, pageH, undefined, 'FAST');
+    drawCropMarks(pdf, trim.width, trim.height, CARD_BLEED_MM);
+  }
 
   const blob = pdf.output('blob');
   return {

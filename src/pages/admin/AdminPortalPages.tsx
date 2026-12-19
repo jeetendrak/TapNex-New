@@ -77,6 +77,7 @@ import {
   getUserById,
   getUserProfiles,
   isOrderPaymentConfirmed,
+  saveAppSettings,
   saveCardTemplate,
   savePrinterRecord,
   sendAndLogTransactionalEmail,
@@ -111,7 +112,11 @@ import { sanitizeRichBioHtml } from '../../lib/richText';
 import { exportRowsToCsv, exportRowsToExcel } from '../../lib/exportUtils';
 import { downloadBlob, generateCardSidePngBlob, generatePrintReadyPdfBlob } from '../../lib/printPdf';
 import { compressImageFileToDataUrl, generatePrinterAuthId } from '../../lib/qrArtwork';
-import { resolveCardPricing } from '../../lib/pricing';
+import { mergePricingModes, mergePricingTiers, resolveCardPricing } from '../../lib/pricing';
+import {
+  buildTemplateFieldElements,
+  filterTemplateFieldOptions,
+} from '../../lib/cardProfileSync';
 import {
   DEFAULT_CARD_TEMPLATES,
   INDIAN_STATES,
@@ -2571,7 +2576,7 @@ export const AdminPaymentsPage: React.FC = () => {
 };
 
 export const AdminCardTemplatesPage: React.FC = () => {
-  const { userRecord } = useAuth();
+  const { userRecord, appSettings, refreshSettings } = useAuth();
   const { notify, confirmAction } = useToast();
   const [templates, setTemplates] = useState<CardTemplateRecord[]>(DEFAULT_CARD_TEMPLATES);
   const [name, setName] = useState('');
@@ -2587,11 +2592,34 @@ export const AdminCardTemplatesPage: React.FC = () => {
   const [draftBackBgImage, setDraftBackBgImage] = useState('');
   const [newActive, setNewActive] = useState(true);
   const [newIsDefault, setNewIsDefault] = useState(false);
+  const [newSupportsBackSide, setNewSupportsBackSide] = useState(true);
+  const [newFieldSide, setNewFieldSide] = useState<'front' | 'back'>('front');
+  const [newFrontFields, setNewFrontFields] = useState<string[]>([]);
+  const [newBackFields, setNewBackFields] = useState<string[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [modalState, setModalState] = useState<{ template: CardTemplateRecord; isNew: boolean } | null>(null);
 
   const load = () => getCardTemplates(true).then(setTemplates);
   useEffect(() => { load(); }, []);
+
+  const pricingTiers = mergePricingTiers(appSettings.cardPricingTiers);
+  const pricingModes = mergePricingModes(appSettings.cardPricingModes);
+
+  const handleSavePricingCatalog = async (next: {
+    tiers: typeof pricingTiers;
+    modes: typeof pricingModes;
+  }) => {
+    if (!userRecord || userRecord.role !== 'SUPERADMIN') return;
+    await saveAppSettings(
+      {
+        cardPricingTiers: next.tiers,
+        cardPricingModes: next.modes,
+      },
+      { uid: userRecord.uid, email: userRecord.email, role: userRecord.role }
+    );
+    await refreshSettings();
+    notify('Pricing catalog updated', 'Saved custom pricing tiers and modes.', 'success');
+  };
 
   const enabledCount = templates.filter((t) => t.active).length;
   const activeDefaultTpl = templates.find((t) => t.isDefault) || templates.find((t) => t.active) || null;
@@ -2599,8 +2627,22 @@ export const AdminCardTemplatesPage: React.FC = () => {
     (t) => typeFilter === 'ALL' || (t.profileType || 'all') === typeFilter
   );
 
+  const toggleNewTemplateField = (token: string, checked: boolean) => {
+    const updater = (prev: string[]) =>
+      checked ? (prev.includes(token) ? prev : [...prev, token]) : prev.filter((tk) => tk !== token);
+    if (newFieldSide === 'front') {
+      setNewFrontFields(updater);
+    } else {
+      setNewBackFields(updater);
+    }
+  };
+
   const buildNewTemplateDraft = (): CardTemplateRecord => {
     const base = DEFAULT_CARD_TEMPLATES.find((t) => t.templateId === 'premium-navy') || DEFAULT_CARD_TEMPLATES[0];
+    const activeFieldOptions = filterTemplateFieldOptions(newProfileType);
+    const allowedTokens = new Set(activeFieldOptions.map((o) => o.token));
+    const frontTokens = newFrontFields.filter((tk) => allowedTokens.has(tk));
+    const backTokens = newBackFields.filter((tk) => allowedTokens.has(tk));
     return {
       ...JSON.parse(JSON.stringify(base)),
       templateId: `tpl-${Date.now()}`,
@@ -2615,15 +2657,24 @@ export const AdminCardTemplatesPage: React.FC = () => {
       active: newIsDefault ? true : newActive,
       isDefault: newIsDefault,
       supportsVertical: true,
+      supportsBackSide: newSupportsBackSide,
       frontSpec: {
         ...JSON.parse(JSON.stringify(base.frontSpec)),
         backgroundColor: bgColor,
         gradientTo: '',
         backgroundImageUrl: draftFrontBgImage || '',
+        shapes: [],
+        elements: buildTemplateFieldElements(frontTokens, bgColor, 'tpl_f'),
       },
       backSpec: {
         ...JSON.parse(JSON.stringify(base.backSpec)),
+        backgroundColor: bgColor,
+        gradientTo: '',
         backgroundImageUrl: draftBackBgImage || '',
+        shapes: [],
+        elements: newSupportsBackSide
+          ? buildTemplateFieldElements(backTokens, bgColor, 'tpl_b')
+          : [],
       },
     };
   };
@@ -2635,6 +2686,10 @@ export const AdminCardTemplatesPage: React.FC = () => {
     setDraftBackBgImage('');
     setNewActive(true);
     setNewIsDefault(false);
+    setNewSupportsBackSide(true);
+    setNewFieldSide('front');
+    setNewFrontFields([]);
+    setNewBackFields([]);
   };
 
   const handleQuickAdd = async (e: React.FormEvent) => {
@@ -2950,6 +3005,22 @@ export const AdminCardTemplatesPage: React.FC = () => {
                 />
                 <span>Make this the Default Template for users</span>
               </label>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newSupportsBackSide}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setNewSupportsBackSide(checked);
+                    if (!checked) {
+                      setNewFieldSide('front');
+                      setNewBackFields([]);
+                    }
+                  }}
+                  className="h-4 w-4 accent-[#7C3AED]"
+                />
+                <span>Allow Back Side of Card</span>
+              </label>
             </div>
             <div className="flex flex-wrap items-center gap-4">
               <div className="flex items-center gap-2">
@@ -2981,6 +3052,85 @@ export const AdminCardTemplatesPage: React.FC = () => {
                   <option value="belongings">Personal Belongings</option>
                 </select>
               </div>
+            </div>
+          </div>
+
+          {/* Fields to Show on New Template (All Unchecked by Default) */}
+          <div className="pt-3 border-t border-[#F0ECF9] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <span className="text-xs font-semibold text-[#18142C]">
+                  Fields to Show on Template
+                </span>
+                <p className="text-[11px] text-slate-500">
+                  {newSupportsBackSide
+                    ? 'All unchecked by default (starts blank). Check any fields to show on Front or Back; uncheck to remove.'
+                    : 'Back side disabled (Front Only). Check any fields to show on Front; uncheck to remove.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-slate-300 bg-[#FAF9FE] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setNewFieldSide('front')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      newFieldSide === 'front'
+                        ? 'bg-[#18142C] text-white'
+                        : 'text-slate-600 hover:text-[#18142C]'
+                    }`}
+                  >
+                    Front Side ({newFrontFields.length})
+                  </button>
+                  {newSupportsBackSide && (
+                    <button
+                      type="button"
+                      onClick={() => setNewFieldSide('back')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                        newFieldSide === 'back'
+                          ? 'bg-[#18142C] text-white'
+                          : 'text-slate-600 hover:text-[#18142C]'
+                      }`}
+                    >
+                      Back Side ({newBackFields.length})
+                    </button>
+                  )}
+                </div>
+                {(newFieldSide === 'front' ? newFrontFields : newBackFields).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      newFieldSide === 'front' ? setNewFrontFields([]) : setNewBackFields([])
+                    }
+                    className="text-[11px] font-semibold text-rose-600 hover:underline"
+                  >
+                    Clear {newFieldSide === 'front' ? 'Front' : 'Back'}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+              {filterTemplateFieldOptions(newProfileType).map((opt) => {
+                const activeList = newFieldSide === 'front' ? newFrontFields : newBackFields;
+                const checked = activeList.includes(opt.token);
+                return (
+                  <label
+                    key={`${newFieldSide}_${opt.token}`}
+                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                      checked
+                        ? 'border-[#7C3AED] bg-[#F3EEFF] text-[#4C1D95]'
+                        : 'border-[#E9E4F5] bg-[#FAF9FE] text-slate-700 hover:border-[#C4B5FD]'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => toggleNewTemplateField(opt.token, e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[#7C3AED] shrink-0"
+                    />
+                    <span className="truncate">{opt.label}</span>
+                  </label>
+                );
+              })}
             </div>
           </div>
         </form>
@@ -3081,20 +3231,19 @@ export const AdminCardTemplatesPage: React.FC = () => {
                     <p className="text-xs text-slate-500">
                       {t.cardType} · {t.category || 'Standard'}
                       {t.profileType && t.profileType !== 'all' ? ` · ${t.profileType.toUpperCase()}` : ''}
+                      {t.supportsBackSide === false ? ' · Front Only' : ''}
                     </p>
                   </div>
                   <div className="text-right shrink-0">
                     <span className="font-mono text-xs font-bold text-[#7C3AED] block">
                       {t.pricingMode === 'fixed_pack'
-                        ? `₹${resolveCardPricing(t).unitPriceInr}`
-                        : `₹${resolveCardPricing(t, 'qr_only').unitPriceInr} / ₹${resolveCardPricing(t, 'qr_smart').unitPriceInr}`}
+                        ? `₹${resolveCardPricing(t, 'qr_only', pricingTiers).unitPriceInr}`
+                        : `₹${resolveCardPricing(t, 'qr_only', pricingTiers).unitPriceInr} / ₹${resolveCardPricing(t, 'qr_smart', pricingTiers).unitPriceInr}`}
                     </span>
                     <span className="text-[10px] text-slate-500">
                       {t.pricingMode === 'fixed_pack'
-                        ? 'Pack of 2'
-                        : resolveCardPricing(t).designTier === 'minimal'
-                          ? 'Minimal'
-                          : 'Designer'}
+                        ? t.pricingModeLabel || 'Pack of 2'
+                        : resolveCardPricing(t, 'qr_only', pricingTiers).designTierLabel}
                     </span>
                   </div>
                 </div>
@@ -3166,6 +3315,10 @@ export const AdminCardTemplatesPage: React.FC = () => {
           isNew={modalState.isNew}
           onClose={() => setModalState(null)}
           onSave={handleSaveFromModal}
+          canManagePricingCatalog={userRecord?.role === 'SUPERADMIN'}
+          pricingTiers={pricingTiers}
+          pricingModes={pricingModes}
+          onSavePricingCatalog={handleSavePricingCatalog}
         />
       )}
     </PortalLayout>
@@ -4105,7 +4258,8 @@ export const AdminApprovedDesignsPage: React.FC = () => {
     );
     const resolvedPricing = resolveCardPricing(
       tpl,
-      design.cardTechnology || (design.frontDesign?.showNfcIcon ? 'qr_smart' : 'qr_only')
+      design.cardTechnology || (design.frontDesign?.showNfcIcon ? 'qr_smart' : 'qr_only'),
+      appSettings.cardPricingTiers
     );
     setPrintQuantity(linkedOrder?.quantity || 1);
     setPrintCardType(linkedOrder?.cardType || resolvedPricing.cardTypeLabel || tpl?.cardType || 'Matte PVC SMART');

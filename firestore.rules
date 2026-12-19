@@ -168,17 +168,22 @@ service cloud.firestore {
 
     function isValidCardTemplate(data) {
       return data.keys().hasAll(['templateId', 'name', 'priceInr', 'active', 'frontSpec', 'backSpec']) &&
-        data.keys().hasOnly(['templateId', 'name', 'category', 'profileType', 'designTier', 'pricingMode', 'packNote', 'tagKeywords', 'description', 'priceInr', 'cardType', 'active', 'isDefault', 'supportsVertical', 'frontSpec', 'backSpec', 'updatedAt']) &&
+        data.keys().hasOnly(['templateId', 'name', 'category', 'profileType', 'designTier', 'designTierLabel', 'pricingMode', 'pricingModeLabel', 'qrOnlyPriceInr', 'qrSmartPriceInr', 'packNote', 'tagKeywords', 'description', 'priceInr', 'cardType', 'active', 'isDefault', 'supportsVertical', 'supportsBackSide', 'frontSpec', 'backSpec', 'updatedAt']) &&
         isValidId(data.templateId) &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
         (!('category' in data) || (data.category is string && data.category.size() <= 60)) &&
         (!('profileType' in data) || data.profileType in ['all', 'adult', 'kids', 'pets', 'belongings']) &&
-        (!('designTier' in data) || data.designTier in ['minimal', 'designer']) &&
+        (!('designTier' in data) || (data.designTier is string && data.designTier.size() >= 1 && data.designTier.size() <= 40)) &&
+        (!('designTierLabel' in data) || (data.designTierLabel is string && data.designTierLabel.size() <= 60)) &&
         (!('pricingMode' in data) || data.pricingMode in ['card_tiers', 'fixed_pack']) &&
+        (!('pricingModeLabel' in data) || (data.pricingModeLabel is string && data.pricingModeLabel.size() <= 60)) &&
+        (!('qrOnlyPriceInr' in data) || (data.qrOnlyPriceInr is number && data.qrOnlyPriceInr >= 0)) &&
+        (!('qrSmartPriceInr' in data) || (data.qrSmartPriceInr is number && data.qrSmartPriceInr >= 0)) &&
         (!('packNote' in data) || (data.packNote is string && data.packNote.size() <= 200)) &&
         (!('tagKeywords' in data) || (data.tagKeywords is list && data.tagKeywords.size() <= 20)) &&
         (!('description' in data) || (data.description is string && data.description.size() <= 400)) &&
         (!('cardType' in data) || (data.cardType is string && data.cardType.size() <= 80)) &&
+        (!('supportsBackSide' in data) || data.supportsBackSide is bool) &&
         data.priceInr is number && data.priceInr >= 0 &&
         data.active is bool &&
         data.frontSpec is map &&
@@ -187,7 +192,7 @@ service cloud.firestore {
 
     function isValidCardDesign(data) {
       return data.keys().hasAll(['designId', 'uid', 'profileId', 'templateId', 'frontDesign', 'backDesign', 'cardOrientation', 'dimensions', 'bleed', 'approved', 'locked', 'version', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['designId', 'uid', 'profileId', 'orderId', 'templateId', 'cardTechnology', 'frontDesign', 'backDesign', 'cardOrientation', 'dimensions', 'bleed', 'approved', 'locked', 'approvedAt', 'version', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['designId', 'uid', 'profileId', 'orderId', 'templateId', 'cardTechnology', 'frontDesign', 'backDesign', 'cardOrientation', 'includeFrontSide', 'includeBackSide', 'dimensions', 'bleed', 'approved', 'locked', 'approvedAt', 'version', 'createdAt', 'updatedAt']) &&
         isValidId(data.designId) &&
         isValidId(data.uid) &&
         isValidId(data.profileId) &&
@@ -196,6 +201,8 @@ service cloud.firestore {
         data.frontDesign is map &&
         data.backDesign is map &&
         data.cardOrientation in ['landscape', 'vertical'] &&
+        (!('includeFrontSide' in data) || data.includeFrontSide is bool) &&
+        (!('includeBackSide' in data) || data.includeBackSide is bool) &&
         data.dimensions in ['85.6x54mm', '54x85.6mm'] &&
         data.bleed == '3mm' &&
         data.approved is bool &&
@@ -315,7 +322,7 @@ service cloud.firestore {
 
     function isValidAppSettings(data) {
       return data.keys().hasAll(['settingId', 'companyName', 'multipleProfilesEnabled', 'allowCustomerQrView', 'baseCardPriceInr', 'taxRatePercent', 'shippingFeeInr', 'updatedAt']) &&
-        data.keys().hasOnly(['settingId', 'companyName', 'supportEmail', 'multipleProfilesEnabled', 'allowCustomerQrView', 'baseCardPriceInr', 'taxRatePercent', 'shippingFeeInr', 'inactiveProfileMessage', 'paymentGateways', 'updatedAt']) &&
+        data.keys().hasOnly(['settingId', 'companyName', 'supportEmail', 'multipleProfilesEnabled', 'allowCustomerQrView', 'baseCardPriceInr', 'taxRatePercent', 'shippingFeeInr', 'inactiveProfileMessage', 'paymentGateways', 'cardPricingTiers', 'cardPricingModes', 'updatedAt']) &&
         isValidId(data.settingId) &&
         data.companyName is string && data.companyName.size() <= 120 &&
         (!('supportEmail' in data) || (data.supportEmail is string && data.supportEmail.size() <= 254)) &&
@@ -325,7 +332,9 @@ service cloud.firestore {
         data.taxRatePercent is number && data.taxRatePercent >= 0 &&
         data.shippingFeeInr is number && data.shippingFeeInr >= 0 &&
         (!('inactiveProfileMessage' in data) || (data.inactiveProfileMessage is string && data.inactiveProfileMessage.size() <= 300)) &&
-        (!('paymentGateways' in data) || data.paymentGateways is map);
+        (!('paymentGateways' in data) || data.paymentGateways is map) &&
+        (!('cardPricingTiers' in data) || (data.cardPricingTiers is list && data.cardPricingTiers.size() <= 20)) &&
+        (!('cardPricingModes' in data) || (data.cardPricingModes is list && data.cardPricingModes.size() <= 20));
     }
 
     function isValidShopCategory(data) {

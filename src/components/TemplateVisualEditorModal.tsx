@@ -30,7 +30,18 @@ import {
   type AlignAction,
 } from '../lib/cardLayout';
 import { compressImageFileToDataUrl } from '../lib/qrArtwork';
+import {
+  mergePricingModes,
+  mergePricingTiers,
+  resolveCardPricing,
+} from '../lib/pricing';
+import {
+  filterTemplateFieldOptions,
+  type TemplateFieldOption,
+} from '../lib/cardProfileSync';
 import type {
+  CardPricingModeOption,
+  CardPricingTierOption,
   CardSideDesign,
   CardTemplateRecord,
   CardTextElement,
@@ -48,39 +59,6 @@ const TEMPLATE_FONTS = [
   { label: 'Georgia (System Serif)', value: 'Georgia, serif' },
   { label: 'Times New Roman (System Serif)', value: 'Times New Roman, serif' },
   { label: 'Courier New (System Mono)', value: 'Courier New, monospace' },
-];
-
-const QUICK_TOKENS: {
-  label: string;
-  token: string;
-  fontSizePt: number;
-  bold?: boolean;
-  types?: ('all' | ProfileType)[];
-}[] = [
-  { label: 'Full / Pet / Child Name', token: '{{FULL_NAME}}', fontSizePt: 13, bold: true },
-  { label: 'Job Title', token: '{{JOB_TITLE}}', fontSizePt: 8.5, types: ['all', 'adult'] },
-  { label: 'Company', token: '{{COMPANY}}', fontSizePt: 8.5, bold: true, types: ['all', 'adult'] },
-  { label: 'Mobile', token: '{{MOBILE}}', fontSizePt: 8 },
-  { label: 'Email', token: '{{EMAIL}}', fontSizePt: 8, types: ['all', 'adult', 'belongings'] },
-  { label: 'Website', token: '{{WEBSITE}}', fontSizePt: 7.5, types: ['all', 'adult'] },
-  { label: 'Category', token: '{{BUSINESS_CATEGORY}}', fontSizePt: 8, types: ['all', 'adult'] },
-  { label: 'City / State', token: '{{CITY_STATE}}', fontSizePt: 7.5 },
-  { label: 'Blood Group', token: '{{BLOOD_GROUP}}', fontSizePt: 8.5, bold: true, types: ['all', 'adult', 'kids'] },
-  { label: 'Emergency Phone', token: '{{EMERGENCY_PHONE}}', fontSizePt: 8, types: ['all', 'adult', 'kids'] },
-  { label: 'Parent Name', token: '{{PARENT_NAME}}', fontSizePt: 8.5, bold: true, types: ['all', 'kids'] },
-  { label: 'Parent Mobile', token: '{{PARENT_MOBILE}}', fontSizePt: 8.5, types: ['all', 'kids'] },
-  { label: 'School / Class', token: '{{SCHOOL_CLASS}}', fontSizePt: 8, types: ['all', 'kids'] },
-  { label: 'Allergies / Medical', token: '{{ALLERGIES}}', fontSizePt: 7.5, types: ['all', 'kids', 'pets'] },
-  { label: 'Pet Type', token: '{{PET_TYPE}}', fontSizePt: 8.5, types: ['all', 'pets'] },
-  { label: 'Breed', token: '{{BREED}}', fontSizePt: 8, types: ['all', 'pets'] },
-  { label: 'Microchip ID', token: '{{MICROCHIP_ID}}', fontSizePt: 7.5, types: ['all', 'pets'] },
-  { label: 'Owner Name', token: '{{OWNER_NAME}}', fontSizePt: 8.5, bold: true, types: ['all', 'pets'] },
-  { label: 'Owner Mobile', token: '{{OWNER_MOBILE}}', fontSizePt: 8.5, types: ['all', 'pets'] },
-  { label: 'Vet Phone', token: '{{VET_PHONE}}', fontSizePt: 8, types: ['all', 'pets'] },
-  { label: 'Item Category', token: '{{ITEM_CATEGORY}}', fontSizePt: 8.5, types: ['all', 'belongings'] },
-  { label: 'Brand / Model', token: '{{BRAND_MODEL}}', fontSizePt: 8.5, types: ['all', 'belongings'] },
-  { label: 'Serial / Tag ID', token: '{{SERIAL_NUMBER}}', fontSizePt: 7.5, types: ['all', 'belongings'] },
-  { label: 'Finder Notes', token: '{{FINDER_NOTES}}', fontSizePt: 7.5, types: ['all', 'belongings'] },
 ];
 
 const SAMPLE_PREVIEW_PERSONA: Partial<PersonalInformation> = {
@@ -102,6 +80,13 @@ interface TemplateVisualEditorModalProps {
   isNew: boolean;
   onClose: () => void;
   onSave: (cleaned: CardTemplateRecord) => Promise<void>;
+  canManagePricingCatalog?: boolean;
+  pricingTiers?: CardPricingTierOption[];
+  pricingModes?: CardPricingModeOption[];
+  onSavePricingCatalog?: (next: {
+    tiers: CardPricingTierOption[];
+    modes: CardPricingModeOption[];
+  }) => Promise<void>;
 }
 
 export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps> = ({
@@ -109,8 +94,31 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
   isNew,
   onClose,
   onSave,
+  canManagePricingCatalog = false,
+  pricingTiers: propPricingTiers,
+  pricingModes: propPricingModes,
+  onSavePricingCatalog,
 }) => {
-  const [draft, setDraft] = useState<CardTemplateRecord>(() => JSON.parse(JSON.stringify(initialTemplate)));
+  const [tierOptions, setTierOptions] = useState<CardPricingTierOption[]>(() =>
+    mergePricingTiers(propPricingTiers)
+  );
+  const [modeOptions, setModeOptions] = useState<CardPricingModeOption[]>(() =>
+    mergePricingModes(propPricingModes)
+  );
+  const [draft, setDraft] = useState<CardTemplateRecord>(() => {
+    const copy: CardTemplateRecord = JSON.parse(JSON.stringify(initialTemplate));
+    const resolved = resolveCardPricing(copy, 'qr_only', mergePricingTiers(propPricingTiers));
+    if ((copy.pricingMode || resolved.pricingMode) === 'card_tiers') {
+      copy.qrOnlyPriceInr = resolved.qrOnlyPriceInr;
+      copy.qrSmartPriceInr = resolved.qrSmartPriceInr;
+      copy.priceInr = resolved.qrOnlyPriceInr;
+      copy.designTier = resolved.designTierId;
+      copy.designTierLabel = copy.designTierLabel || resolved.designTierLabel;
+    }
+    copy.pricingMode = copy.pricingMode || resolved.pricingMode;
+    copy.pricingModeLabel = copy.pricingModeLabel || resolved.pricingModeLabel;
+    return copy;
+  });
   const [activeSide, setActiveSide] = useState<'front' | 'back'>('front');
   const [previewOrientation, setPreviewOrientation] = useState<'landscape' | 'vertical'>('landscape');
   const [inspectorTab, setInspectorTab] = useState<'background' | 'text' | 'media' | 'details'>('background');
@@ -122,6 +130,104 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  // SuperAdmin Pricing Tier & Pricing Mode inline manager state
+  const [showTierManager, setShowTierManager] = useState(false);
+  const [newTierLabel, setNewTierLabel] = useState('');
+  const [newTierQrPrice, setNewTierQrPrice] = useState(699);
+  const [newTierSmartPrice, setNewTierSmartPrice] = useState(1699);
+  const [showModeManager, setShowModeManager] = useState(false);
+  const [newModeLabel, setNewModeLabel] = useState('');
+  const [newModeKind, setNewModeKind] = useState<'card_tiers' | 'fixed_pack'>('card_tiers');
+  const [savingCatalog, setSavingCatalog] = useState(false);
+
+  const persistCatalog = async (
+    nextTiers: CardPricingTierOption[],
+    nextModes: CardPricingModeOption[]
+  ) => {
+    setTierOptions(nextTiers);
+    setModeOptions(nextModes);
+    if (!onSavePricingCatalog) return;
+    setSavingCatalog(true);
+    setErrorMsg('');
+    try {
+      await onSavePricingCatalog({ tiers: nextTiers, modes: nextModes });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save pricing catalog.');
+    } finally {
+      setSavingCatalog(false);
+    }
+  };
+
+  const makeCatalogSlug = (label: string) =>
+    label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32) || `opt-${Date.now().toString(36)}`;
+
+  const handleAddTier = async () => {
+    const cleanLabel = newTierLabel.trim().slice(0, 60);
+    if (!cleanLabel) {
+      setErrorMsg('Please enter a name for the new pricing tier.');
+      return;
+    }
+    const baseId = makeCatalogSlug(cleanLabel);
+    const id = tierOptions.some((t) => t.id === baseId)
+      ? `${baseId.slice(0, 24)}-${Date.now().toString(36).slice(-4)}`
+      : baseId;
+    const nextTier: CardPricingTierOption = {
+      id,
+      label: cleanLabel,
+      qrOnlyPriceInr: Math.max(0, Number(newTierQrPrice) || 0),
+      qrSmartPriceInr: Math.max(0, Number(newTierSmartPrice) || 0),
+    };
+    const nextTiers = [...tierOptions, nextTier];
+    setNewTierLabel('');
+    setDraft((prev) => ({
+      ...prev,
+      designTier: nextTier.id,
+      designTierLabel: nextTier.label,
+      ...(prev.pricingMode !== 'fixed_pack'
+        ? {
+            qrOnlyPriceInr: nextTier.qrOnlyPriceInr,
+            qrSmartPriceInr: nextTier.qrSmartPriceInr,
+            priceInr: nextTier.qrOnlyPriceInr,
+          }
+        : {}),
+    }));
+    await persistCatalog(nextTiers, modeOptions);
+  };
+
+  const handleAddMode = async () => {
+    const cleanLabel = newModeLabel.trim().slice(0, 60);
+    if (!cleanLabel) {
+      setErrorMsg('Please enter a name for the new pricing mode.');
+      return;
+    }
+    const baseId = makeCatalogSlug(cleanLabel);
+    const id = modeOptions.some((m) => m.id === baseId)
+      ? `${baseId.slice(0, 24)}-${Date.now().toString(36).slice(-4)}`
+      : baseId;
+    const nextMode: CardPricingModeOption = {
+      id,
+      label: cleanLabel,
+      kind: newModeKind,
+    };
+    const nextModes = [...modeOptions, nextMode];
+    setNewModeLabel('');
+    setDraft((prev) => ({
+      ...prev,
+      pricingMode: nextMode.kind,
+      pricingModeLabel: nextMode.label,
+    }));
+    await persistCatalog(tierOptions, nextModes);
+  };
+
+  const livePricingPreview = useMemo(
+    () => resolveCardPricing(draft, 'qr_only', tierOptions),
+    [draft, tierOptions]
+  );
 
   const selectedTarget = selectedTargets[0] || null;
   const setSelectedTarget = (t: CardCanvasTarget | null) => setSelectedTargets(t ? [t] : []);
@@ -215,6 +321,23 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
     setInspectorTab('text');
   };
 
+  const isFieldTokenPresent = (token: string) =>
+    currentSide.elements.some((el) => (el.text || '').includes(token));
+
+  const handleToggleFieldToken = (opt: TemplateFieldOption, checked: boolean) => {
+    if (checked) {
+      if (!isFieldTokenPresent(opt.token)) {
+        handleAddTextOrToken(opt.token, opt.fontSizePt, Boolean(opt.bold));
+      }
+      return;
+    }
+    const remaining = currentSide.elements.filter((el) => !(el.text || '').includes(opt.token));
+    setCurrentSide({ ...currentSide, elements: remaining });
+    setSelectedTargets((prev) =>
+      prev.filter((t) => t.kind !== 'text' || remaining.some((el) => el.id === t.id))
+    );
+  };
+
   const handleUploadSideBackground = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -269,15 +392,27 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
     setErrorMsg('');
     setSaving(true);
     try {
+      const isFixed = (draft.pricingMode || 'card_tiers') === 'fixed_pack';
+      const normalizedQrOnly = Math.max(0, Number(draft.qrOnlyPriceInr ?? draft.priceInr) || 0);
+      const normalizedQrSmart = Math.max(
+        0,
+        Number(draft.qrSmartPriceInr ?? livePricingPreview.qrSmartPriceInr) || 0
+      );
+      const normalizedFixed = Math.max(0, Number(draft.priceInr) || 0);
+      const selectedTierObj = tierOptions.find((t) => t.id === draft.designTier);
       const cleaned: CardTemplateRecord = {
         ...draft,
         name: draft.name.trim(),
-        priceInr: Math.max(0, Number(draft.priceInr) || 0),
+        priceInr: isFixed ? normalizedFixed : normalizedQrOnly,
+        qrOnlyPriceInr: isFixed ? normalizedFixed : normalizedQrOnly,
+        qrSmartPriceInr: isFixed ? normalizedFixed : normalizedQrSmart,
         cardType: (draft.cardType || 'Matte PVC SMART').trim().slice(0, 80),
         category: (draft.category || 'Executive').trim().slice(0, 60),
         profileType: draft.profileType || 'all',
-        designTier: draft.designTier || 'designer',
-        pricingMode: draft.pricingMode || 'card_tiers',
+        designTier: (draft.designTier || 'designer').trim().slice(0, 40),
+        designTierLabel: (draft.designTierLabel || selectedTierObj?.label || '').trim().slice(0, 60) || undefined,
+        pricingMode: isFixed ? 'fixed_pack' : 'card_tiers',
+        pricingModeLabel: (draft.pricingModeLabel || '').trim().slice(0, 60) || undefined,
         packNote: draft.packNote ? draft.packNote.trim().slice(0, 140) : undefined,
         tagKeywords: draft.tagKeywords,
         description: (draft.description || '').trim().slice(0, 400),
@@ -339,19 +474,25 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
                 >
                   Front Side
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveSide('back');
-                    setSelectedTarget(null);
-                    setEditingTextId(null);
-                  }}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold ${
-                    activeSide === 'back' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
-                  }`}
-                >
-                  Back Side
-                </button>
+                {draft.supportsBackSide !== false ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveSide('back');
+                      setSelectedTarget(null);
+                      setEditingTextId(null);
+                    }}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold ${
+                      activeSide === 'back' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Back Side
+                  </button>
+                ) : (
+                  <span className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400">
+                    Front Only
+                  </span>
+                )}
               </div>
 
               <div className="inline-flex rounded-xl bg-[#F3EEFF]/70 border border-[#E9E4F5] p-1">
@@ -604,7 +745,7 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-[#18142C] flex items-center gap-1.5">
                       <Sparkles className="h-3.5 w-3.5 text-[#7C3AED]" />
-                      <span>Quick Insert Field / Text ({activeSide === 'front' ? 'Front' : 'Back'})</span>
+                      <span>Fields Shown on {activeSide === 'front' ? 'Front' : 'Back'}</span>
                     </span>
                     <button
                       type="button"
@@ -615,23 +756,31 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
                       <span>Custom Text</span>
                     </button>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {QUICK_TOKENS.filter(
-                      (t) =>
-                        !draft.profileType ||
-                        draft.profileType === 'all' ||
-                        !t.types ||
-                        t.types.includes(draft.profileType)
-                    ).map((t) => (
-                      <button
-                        key={t.token}
-                        type="button"
-                        onClick={() => handleAddTextOrToken(t.token, t.fontSizePt, Boolean(t.bold))}
-                        className="px-2 py-1 rounded-md border border-[#E9E4F5] bg-white hover:border-[#7C3AED] text-[11px] font-medium text-slate-700"
-                      >
-                        + {t.label}
-                      </button>
-                    ))}
+                  <p className="text-[11px] text-slate-500">
+                    Check a field to add it to this side; uncheck to remove it.
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5 max-h-[210px] overflow-y-auto pr-1">
+                    {filterTemplateFieldOptions(draft.profileType).map((t) => {
+                      const checked = isFieldTokenPresent(t.token);
+                      return (
+                        <label
+                          key={t.token}
+                          className={`flex items-center gap-2 px-2 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                            checked
+                              ? 'border-[#7C3AED] bg-[#F3EEFF] text-[#4C1D95]'
+                              : 'border-[#E9E4F5] bg-white text-slate-700 hover:border-[#C4B5FD]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => handleToggleFieldToken(t, e.target.checked)}
+                            className="h-3.5 w-3.5 accent-[#7C3AED] shrink-0"
+                          />
+                          <span className="truncate">{t.label}</span>
+                        </label>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1000,31 +1149,111 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
             )}
 
             {inspectorTab === 'details' && (
-              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-3.5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Template Name *</label>
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      maxLength={100}
-                      value={draft.name}
-                      onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
-                    />
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Template Name *</label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={100}
+                    value={draft.name}
+                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                  />
+                </div>
+
+                {/* Live Pricing Summary */}
+                <div className="rounded-xl border border-[#DDD6FE] bg-[#F3EEFF]/60 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#18142C]">
+                      Live Display Price for Customers
+                    </span>
+                    <span className="font-mono text-xs font-bold text-[#6D28D9]">
+                      {draft.pricingMode === 'fixed_pack'
+                        ? `₹${Math.max(0, Number(draft.priceInr) || 0)} Fixed Pack`
+                        : `₹${Math.max(0, Number(draft.qrOnlyPriceInr ?? draft.priceInr) || 0)} QR / ₹${Math.max(0, Number(draft.qrSmartPriceInr ?? livePricingPreview.qrSmartPriceInr) || 0)} Smart`}
+                    </span>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Price (INR) *</label>
-                    <input
-                      type="number"
-                      required
-                      min={0}
-                      value={draft.priceInr}
-                      onChange={(e) => setDraft({ ...draft, priceInr: Number(e.target.value) })}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono bg-white"
-                    />
-                  </div>
+
+                  {draft.pricingMode === 'fixed_pack' ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Pack Price (INR) *
+                        </label>
+                        <input
+                          type="number"
+                          required
+                          min={0}
+                          value={draft.priceInr}
+                          onChange={(e) => {
+                            const val = Math.max(0, Number(e.target.value) || 0);
+                            setDraft({
+                              ...draft,
+                              priceInr: val,
+                              qrOnlyPriceInr: val,
+                              qrSmartPriceInr: val,
+                            });
+                          }}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Pack Note (shown at checkout)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={140}
+                          value={draft.packNote || ''}
+                          onChange={(e) => setDraft({ ...draft, packNote: e.target.value })}
+                          placeholder="e.g. Pack of 2 Dog Tags"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          QR Code Only Price (INR) *
+                        </label>
+                        <input
+                          type="number"
+                          required
+                          min={0}
+                          value={draft.qrOnlyPriceInr ?? draft.priceInr}
+                          onChange={(e) => {
+                            const val = Math.max(0, Number(e.target.value) || 0);
+                            setDraft({ ...draft, qrOnlyPriceInr: val, priceInr: val });
+                          }}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          QR + Smart Card (NFC) Price (INR) *
+                        </label>
+                        <input
+                          type="number"
+                          required
+                          min={0}
+                          value={draft.qrSmartPriceInr ?? livePricingPreview.qrSmartPriceInr}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              qrSmartPriceInr: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono bg-white"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <p className="text-[10.5px] text-slate-600">
+                    Tip: Choosing a Pricing Tier below auto-fills its default prices, and you can override either price right here for this template.
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1066,61 +1295,302 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Design Pricing Tier</label>
-                    <select
-                      value={draft.designTier || 'designer'}
-                      onChange={(e) => {
-                        const nextTier = e.target.value as 'minimal' | 'designer';
-                        setDraft({
-                          ...draft,
-                          designTier: nextTier,
-                          priceInr:
-                            (draft.pricingMode || 'card_tiers') === 'fixed_pack'
-                              ? draft.priceInr
-                              : nextTier === 'minimal'
-                                ? 999
-                                : 1499,
-                        });
-                      }}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
-                    >
-                      <option value="minimal">Minimal Design (₹499 QR / ₹999 Smart)</option>
-                      <option value="designer">Designer Card (₹599 QR / ₹1,499 Smart)</option>
-                    </select>
+                {/* Pricing Tier Selector + SuperAdmin Manager */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Design Pricing Tier
+                    </label>
+                    {canManagePricingCatalog && (
+                      <button
+                        type="button"
+                        onClick={() => setShowTierManager((v) => !v)}
+                        className="text-[11px] font-semibold text-[#7C3AED] hover:underline"
+                      >
+                        {showTierManager ? 'Close Tier Editor' : '+ Add / Edit Pricing Tier'}
+                      </button>
+                    )}
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Pricing Mode</label>
-                    <select
-                      value={draft.pricingMode || 'card_tiers'}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          pricingMode: e.target.value as 'card_tiers' | 'fixed_pack',
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
-                    >
-                      <option value="card_tiers">Card Tiers (QR / Smart Card)</option>
-                      <option value="fixed_pack">Fixed Multi-Tag / Sticker Pack</option>
-                    </select>
-                  </div>
+                  <select
+                    value={draft.designTier || 'designer'}
+                    onChange={(e) => {
+                      const nextTierId = e.target.value;
+                      const found = tierOptions.find((t) => t.id === nextTierId);
+                      setDraft({
+                        ...draft,
+                        designTier: nextTierId,
+                        designTierLabel: found?.label || draft.designTierLabel,
+                        ...(draft.pricingMode !== 'fixed_pack' && found
+                          ? {
+                              qrOnlyPriceInr: found.qrOnlyPriceInr,
+                              qrSmartPriceInr: found.qrSmartPriceInr,
+                              priceInr: found.qrOnlyPriceInr,
+                            }
+                          : {}),
+                      });
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                  >
+                    {tierOptions.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label} (₹{t.qrOnlyPriceInr} QR / ₹{t.qrSmartPriceInr} Smart)
+                      </option>
+                    ))}
+                  </select>
+
+                  {canManagePricingCatalog && showTierManager && (
+                    <div className="p-3 rounded-xl border border-[#DDD6FE] bg-white space-y-2.5 text-xs">
+                      <div className="font-semibold text-[#18142C]">
+                        Manage Pricing Tiers {savingCatalog ? '(Saving...)' : ''}
+                      </div>
+                      <div className="space-y-2">
+                        {tierOptions.map((t, idx) => (
+                          <div key={t.id} className="grid grid-cols-12 gap-1.5 items-center">
+                            <input
+                              type="text"
+                              value={t.label}
+                              aria-label="Tier name"
+                              onChange={(e) => {
+                                const next = [...tierOptions];
+                                next[idx] = { ...t, label: e.target.value };
+                                setTierOptions(next);
+                              }}
+                              className="col-span-5 px-2 py-1.5 border border-slate-300 rounded text-[11px]"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              value={t.qrOnlyPriceInr}
+                              title="Default QR Only Price"
+                              onChange={(e) => {
+                                const next = [...tierOptions];
+                                next[idx] = { ...t, qrOnlyPriceInr: Math.max(0, Number(e.target.value) || 0) };
+                                setTierOptions(next);
+                              }}
+                              className="col-span-3 px-2 py-1.5 border border-slate-300 rounded text-[11px] font-mono"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              value={t.qrSmartPriceInr}
+                              title="Default Smart Card Price"
+                              onChange={(e) => {
+                                const next = [...tierOptions];
+                                next[idx] = { ...t, qrSmartPriceInr: Math.max(0, Number(e.target.value) || 0) };
+                                setTierOptions(next);
+                              }}
+                              className="col-span-3 px-2 py-1.5 border border-slate-300 rounded text-[11px] font-mono"
+                            />
+                            <button
+                              type="button"
+                              disabled={t.id === 'minimal' || t.id === 'designer'}
+                              onClick={() => void persistCatalog(tierOptions.filter((x) => x.id !== t.id), modeOptions)}
+                              title={t.id === 'minimal' || t.id === 'designer' ? 'Core tier cannot be removed' : 'Delete tier'}
+                              className="col-span-1 p-1.5 text-rose-600 hover:bg-rose-50 rounded disabled:opacity-30"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingCatalog}
+                        onClick={() => {
+                          const found = tierOptions.find((x) => x.id === draft.designTier);
+                          if (found) {
+                            setDraft((prev) => ({
+                              ...prev,
+                              designTierLabel: found.label,
+                            }));
+                          }
+                          void persistCatalog(tierOptions, modeOptions);
+                        }}
+                        className="px-3 py-1 rounded-lg bg-[#18142C] text-white text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        Save Tier Changes
+                      </button>
+
+                      <div className="pt-2 border-t border-slate-200 grid grid-cols-12 gap-1.5 items-end">
+                        <div className="col-span-5">
+                          <label className="block text-[10px] text-slate-500 mb-0.5">New Tier Name</label>
+                          <input
+                            type="text"
+                            value={newTierLabel}
+                            placeholder="e.g. Metal VIP"
+                            onChange={(e) => setNewTierLabel(e.target.value)}
+                            className="w-full px-2 py-1.5 border border-slate-300 rounded text-[11px]"
+                          />
+                        </div>
+                        <div className="col-span-2">
+                          <label className="block text-[10px] text-slate-500 mb-0.5">QR ₹</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={newTierQrPrice}
+                            onChange={(e) => setNewTierQrPrice(Number(e.target.value))}
+                            className="w-full px-2 py-1.5 border border-slate-300 rounded text-[11px] font-mono"
+                          />
+                        </div>
+                        <div className="col-span-3">
+                          <label className="block text-[10px] text-slate-500 mb-0.5">Smart ₹</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={newTierSmartPrice}
+                            onChange={(e) => setNewTierSmartPrice(Number(e.target.value))}
+                            className="w-full px-2 py-1.5 border border-slate-300 rounded text-[11px] font-mono"
+                          />
+                        </div>
+                        <div className="col-span-2">
+                          <button
+                            type="button"
+                            disabled={savingCatalog}
+                            onClick={() => void handleAddTier()}
+                            className="w-full px-2 py-1.5 rounded bg-[#7C3AED] text-white text-[11px] font-semibold hover:bg-[#6D28D9]"
+                          >
+                            + Add
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                {draft.pricingMode === 'fixed_pack' && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Pack Note (shown at checkout)</label>
-                    <input
-                      type="text"
-                      maxLength={140}
-                      value={draft.packNote || ''}
-                      onChange={(e) => setDraft({ ...draft, packNote: e.target.value })}
-                      placeholder="e.g. Pack of 2 Dog Tags · Collar belt not included"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
-                    />
+                {/* Pricing Mode Selector + SuperAdmin Manager */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Pricing Mode
+                    </label>
+                    {canManagePricingCatalog && (
+                      <button
+                        type="button"
+                        onClick={() => setShowModeManager((v) => !v)}
+                        className="text-[11px] font-semibold text-[#7C3AED] hover:underline"
+                      >
+                        {showModeManager ? 'Close Mode Editor' : '+ Add / Edit Pricing Mode'}
+                      </button>
+                    )}
                   </div>
-                )}
+                  <select
+                    value={
+                      modeOptions.find(
+                        (m) => m.label === draft.pricingModeLabel && m.kind === draft.pricingMode
+                      )?.id ||
+                      draft.pricingMode ||
+                      'card_tiers'
+                    }
+                    onChange={(e) => {
+                      const found = modeOptions.find((m) => m.id === e.target.value);
+                      if (found) {
+                        setDraft({
+                          ...draft,
+                          pricingMode: found.kind,
+                          pricingModeLabel: found.label,
+                        });
+                      } else {
+                        const kind = e.target.value === 'fixed_pack' ? 'fixed_pack' : 'card_tiers';
+                        setDraft({ ...draft, pricingMode: kind });
+                      }
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                  >
+                    {modeOptions.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label} ({m.kind === 'fixed_pack' ? 'Single Pack Price' : 'QR + Smart Prices'})
+                      </option>
+                    ))}
+                  </select>
+
+                  {canManagePricingCatalog && showModeManager && (
+                    <div className="p-3 rounded-xl border border-[#DDD6FE] bg-white space-y-2.5 text-xs">
+                      <div className="font-semibold text-[#18142C]">
+                        Manage Pricing Modes {savingCatalog ? '(Saving...)' : ''}
+                      </div>
+                      <div className="space-y-1.5">
+                        {modeOptions.map((m, idx) => (
+                          <div key={m.id} className="grid grid-cols-12 gap-1.5 items-center">
+                            <input
+                              type="text"
+                              value={m.label}
+                              aria-label="Mode name"
+                              onChange={(e) => {
+                                const next = [...modeOptions];
+                                next[idx] = { ...m, label: e.target.value };
+                                setModeOptions(next);
+                              }}
+                              className="col-span-6 px-2 py-1.5 border border-slate-300 rounded text-[11px]"
+                            />
+                            <select
+                              value={m.kind}
+                              onChange={(e) => {
+                                const next = [...modeOptions];
+                                next[idx] = { ...m, kind: e.target.value as 'card_tiers' | 'fixed_pack' };
+                                setModeOptions(next);
+                              }}
+                              className="col-span-5 px-2 py-1.5 border border-slate-300 rounded text-[11px] bg-white"
+                            >
+                              <option value="card_tiers">QR / Smart</option>
+                              <option value="fixed_pack">Fixed Pack</option>
+                            </select>
+                            <button
+                              type="button"
+                              disabled={m.id === 'card_tiers' || m.id === 'fixed_pack'}
+                              onClick={() => void persistCatalog(tierOptions, modeOptions.filter((x) => x.id !== m.id))}
+                              title={m.id === 'card_tiers' || m.id === 'fixed_pack' ? 'Core mode cannot be removed' : 'Delete mode'}
+                              className="col-span-1 p-1.5 text-rose-600 hover:bg-rose-50 rounded disabled:opacity-30"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingCatalog}
+                        onClick={() => void persistCatalog(tierOptions, modeOptions)}
+                        className="px-3 py-1 rounded-lg bg-[#18142C] text-white text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        Save Mode Changes
+                      </button>
+
+                      <div className="pt-2 border-t border-slate-200 grid grid-cols-12 gap-1.5 items-end">
+                        <div className="col-span-6">
+                          <label className="block text-[10px] text-slate-500 mb-0.5">New Mode Name</label>
+                          <input
+                            type="text"
+                            value={newModeLabel}
+                            placeholder="e.g. Corporate Bulk Pack"
+                            onChange={(e) => setNewModeLabel(e.target.value)}
+                            className="w-full px-2 py-1.5 border border-slate-300 rounded text-[11px]"
+                          />
+                        </div>
+                        <div className="col-span-4">
+                          <label className="block text-[10px] text-slate-500 mb-0.5">Behavior</label>
+                          <select
+                            value={newModeKind}
+                            onChange={(e) => setNewModeKind(e.target.value as 'card_tiers' | 'fixed_pack')}
+                            className="w-full px-2 py-1.5 border border-slate-300 rounded text-[11px] bg-white"
+                          >
+                            <option value="card_tiers">QR / Smart</option>
+                            <option value="fixed_pack">Fixed Pack</option>
+                          </select>
+                        </div>
+                        <div className="col-span-2">
+                          <button
+                            type="button"
+                            disabled={savingCatalog}
+                            onClick={() => void handleAddMode()}
+                            className="w-full px-2 py-1.5 rounded bg-[#7C3AED] text-white text-[11px] font-semibold hover:bg-[#6D28D9]"
+                          >
+                            + Add
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
@@ -1135,6 +1605,23 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
                 </div>
 
                 <div className="flex flex-wrap gap-5 pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.supportsBackSide !== false}
+                      onChange={(e) => {
+                        const allowBack = e.target.checked;
+                        setDraft({ ...draft, supportsBackSide: allowBack });
+                        if (!allowBack && activeSide === 'back') {
+                          setActiveSide('front');
+                          setSelectedTarget(null);
+                          setEditingTextId(null);
+                        }
+                      }}
+                      className="h-4 w-4 accent-[#7C3AED]"
+                    />
+                    <span>Allow Back Side of Card</span>
+                  </label>
                   <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"
