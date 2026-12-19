@@ -1043,6 +1043,21 @@ function toFirestoreCardTemplate(t: CardTemplateRecord): Omit<CardTemplateRecord
     isDefault: Boolean(t.isDefault),
     supportsVertical: Boolean(t.supportsVertical),
     supportsBackSide: t.supportsBackSide !== false,
+    ...(t.sizingMode === 'image_actual' && t.customWidthPx && t.customHeightPx
+      ? {
+          sizingMode: 'image_actual' as const,
+          customWidthPx: Math.round(t.customWidthPx),
+          customHeightPx: Math.round(t.customHeightPx),
+        }
+      : {
+          sizingMode: 'default' as const,
+          ...(t.customWidthPx && t.customHeightPx
+            ? {
+                customWidthPx: Math.round(t.customWidthPx),
+                customHeightPx: Math.round(t.customHeightPx),
+              }
+            : {}),
+        }),
     frontSpec: t.frontSpec,
     backSpec: t.backSpec,
   };
@@ -1390,6 +1405,13 @@ export async function saveCardDesign(
     cardOrientation: design.cardOrientation,
     includeFrontSide: design.includeFrontSide !== false,
     includeBackSide: design.includeBackSide !== false,
+    ...(design.sizingMode ? { sizingMode: design.sizingMode } : {}),
+    ...(typeof design.customWidthPx === 'number' && design.customWidthPx > 0
+      ? { customWidthPx: Math.round(design.customWidthPx) }
+      : {}),
+    ...(typeof design.customHeightPx === 'number' && design.customHeightPx > 0
+      ? { customHeightPx: Math.round(design.customHeightPx) }
+      : {}),
     dimensions: design.dimensions,
     bleed: design.bleed,
     approved: Boolean(design.approved),
@@ -1410,6 +1432,13 @@ export async function saveCardDesign(
         cardOrientation: payload.cardOrientation,
         includeFrontSide: payload.includeFrontSide,
         includeBackSide: payload.includeBackSide,
+        ...(payload.sizingMode ? { sizingMode: payload.sizingMode } : {}),
+        ...(typeof payload.customWidthPx === 'number' && payload.customWidthPx > 0
+          ? { customWidthPx: payload.customWidthPx }
+          : {}),
+        ...(typeof payload.customHeightPx === 'number' && payload.customHeightPx > 0
+          ? { customHeightPx: payload.customHeightPx }
+          : {}),
         dimensions: payload.dimensions,
         approved: payload.approved,
         approvedAt: payload.approvedAt,

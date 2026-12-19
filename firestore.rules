@@ -168,7 +168,7 @@ service cloud.firestore {
 
     function isValidCardTemplate(data) {
       return data.keys().hasAll(['templateId', 'name', 'priceInr', 'active', 'frontSpec', 'backSpec']) &&
-        data.keys().hasOnly(['templateId', 'name', 'category', 'profileType', 'designTier', 'designTierLabel', 'pricingMode', 'pricingModeLabel', 'qrOnlyPriceInr', 'qrSmartPriceInr', 'packNote', 'tagKeywords', 'description', 'priceInr', 'cardType', 'active', 'isDefault', 'supportsVertical', 'supportsBackSide', 'frontSpec', 'backSpec', 'updatedAt']) &&
+        data.keys().hasOnly(['templateId', 'name', 'category', 'profileType', 'designTier', 'designTierLabel', 'pricingMode', 'pricingModeLabel', 'qrOnlyPriceInr', 'qrSmartPriceInr', 'packNote', 'tagKeywords', 'description', 'priceInr', 'cardType', 'active', 'isDefault', 'supportsVertical', 'supportsBackSide', 'sizingMode', 'customWidthPx', 'customHeightPx', 'frontSpec', 'backSpec', 'updatedAt']) &&
         isValidId(data.templateId) &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
         (!('category' in data) || (data.category is string && data.category.size() <= 60)) &&
@@ -184,6 +184,9 @@ service cloud.firestore {
         (!('description' in data) || (data.description is string && data.description.size() <= 400)) &&
         (!('cardType' in data) || (data.cardType is string && data.cardType.size() <= 80)) &&
         (!('supportsBackSide' in data) || data.supportsBackSide is bool) &&
+        (!('sizingMode' in data) || data.sizingMode in ['default', 'image_actual']) &&
+        (!('customWidthPx' in data) || (data.customWidthPx is number && data.customWidthPx > 0 && data.customWidthPx <= 20000)) &&
+        (!('customHeightPx' in data) || (data.customHeightPx is number && data.customHeightPx > 0 && data.customHeightPx <= 20000)) &&
         data.priceInr is number && data.priceInr >= 0 &&
         data.active is bool &&
         data.frontSpec is map &&
@@ -192,7 +195,7 @@ service cloud.firestore {
 
     function isValidCardDesign(data) {
       return data.keys().hasAll(['designId', 'uid', 'profileId', 'templateId', 'frontDesign', 'backDesign', 'cardOrientation', 'dimensions', 'bleed', 'approved', 'locked', 'version', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['designId', 'uid', 'profileId', 'orderId', 'templateId', 'cardTechnology', 'frontDesign', 'backDesign', 'cardOrientation', 'includeFrontSide', 'includeBackSide', 'dimensions', 'bleed', 'approved', 'locked', 'approvedAt', 'version', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['designId', 'uid', 'profileId', 'orderId', 'templateId', 'cardTechnology', 'frontDesign', 'backDesign', 'cardOrientation', 'sizingMode', 'customWidthPx', 'customHeightPx', 'includeFrontSide', 'includeBackSide', 'dimensions', 'bleed', 'approved', 'locked', 'approvedAt', 'version', 'createdAt', 'updatedAt']) &&
         isValidId(data.designId) &&
         isValidId(data.uid) &&
         isValidId(data.profileId) &&
@@ -201,9 +204,12 @@ service cloud.firestore {
         data.frontDesign is map &&
         data.backDesign is map &&
         data.cardOrientation in ['landscape', 'vertical'] &&
+        (!('sizingMode' in data) || data.sizingMode in ['default', 'image_actual']) &&
+        (!('customWidthPx' in data) || (data.customWidthPx is number && data.customWidthPx > 0 && data.customWidthPx <= 20000)) &&
+        (!('customHeightPx' in data) || (data.customHeightPx is number && data.customHeightPx > 0 && data.customHeightPx <= 20000)) &&
         (!('includeFrontSide' in data) || data.includeFrontSide is bool) &&
         (!('includeBackSide' in data) || data.includeBackSide is bool) &&
-        data.dimensions in ['85.6x54mm', '54x85.6mm'] &&
+        data.dimensions is string && data.dimensions.size() >= 3 && data.dimensions.size() <= 32 &&
         data.bleed == '3mm' &&
         data.approved is bool &&
         data.locked is bool &&
@@ -514,7 +520,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           (isActiveUser() && existing().uid == request.auth.uid && existing().locked == false &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['frontDesign', 'backDesign', 'cardOrientation', 'dimensions', 'templateId', 'cardTechnology', 'approved', 'approvedAt', 'locked', 'orderId', 'version', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['frontDesign', 'backDesign', 'cardOrientation', 'sizingMode', 'customWidthPx', 'customHeightPx', 'includeFrontSide', 'includeBackSide', 'dimensions', 'templateId', 'cardTechnology', 'approved', 'approvedAt', 'locked', 'orderId', 'version', 'updatedAt']))
         );
       allow delete: if isValidId(designId) && isAdmin();
     }

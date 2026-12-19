@@ -8,6 +8,9 @@ export interface ActiveStudioDraft {
   cardOrientation: 'landscape' | 'vertical';
   includeFrontSide?: boolean;
   includeBackSide?: boolean;
+  sizingMode?: 'default' | 'image_actual';
+  customWidthPx?: number;
+  customHeightPx?: number;
   frontDesign: CardSideDesign;
   backDesign: CardSideDesign;
   updatedMs: number;
@@ -86,6 +89,9 @@ export function resolveEffectiveCardDesign(params: {
       cardOrientation: localDraft.cardOrientation,
       includeFrontSide: localDraft.includeFrontSide !== false,
       includeBackSide: localDraft.includeBackSide !== false,
+      ...(localDraft.sizingMode ? { sizingMode: localDraft.sizingMode } : {}),
+      ...(localDraft.customWidthPx ? { customWidthPx: localDraft.customWidthPx } : {}),
+      ...(localDraft.customHeightPx ? { customHeightPx: localDraft.customHeightPx } : {}),
       dimensions: localDraft.cardOrientation === 'vertical' ? '54x85.6mm' : '85.6x54mm',
       bleed: '3mm',
       approved: false,

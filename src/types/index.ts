@@ -364,6 +364,9 @@ export interface CardTemplateRecord {
   isDefault?: boolean;
   supportsVertical?: boolean;
   supportsBackSide?: boolean;
+  sizingMode?: 'default' | 'image_actual';
+  customWidthPx?: number;
+  customHeightPx?: number;
   frontSpec: CardSideDesign;
   backSpec: CardSideDesign;
   updatedAt?: unknown;
@@ -381,7 +384,10 @@ export interface CardDesignRecord {
   cardOrientation: 'landscape' | 'vertical';
   includeFrontSide?: boolean;
   includeBackSide?: boolean;
-  dimensions: '85.6x54mm' | '54x85.6mm';
+  sizingMode?: 'default' | 'image_actual';
+  customWidthPx?: number;
+  customHeightPx?: number;
+  dimensions: string;
   bleed: '3mm';
   approved: boolean;
   locked: boolean;

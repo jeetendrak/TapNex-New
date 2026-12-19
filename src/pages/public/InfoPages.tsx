@@ -118,7 +118,14 @@ export const CardDesignsPage: React.FC = () => {
                   </div>
                   <span className="font-mono font-bold text-sm text-[#7C3AED] tabular-nums">₹{tpl.priceInr}</span>
                 </div>
-                <CardCanvasPreview side={tpl.frontSpec} orientation="landscape" personalInfo={SAMPLE_INFO} />
+                <CardCanvasPreview
+                  side={tpl.frontSpec}
+                  orientation="landscape"
+                  sizingMode={tpl.sizingMode}
+                  customWidthPx={tpl.customWidthPx}
+                  customHeightPx={tpl.customHeightPx}
+                  personalInfo={SAMPLE_INFO}
+                />
               </div>
               <SmartCardLink
                 className="mt-5 block text-center py-2.5 rounded-lg border border-[#E9E4F5] hover:bg-[#F3EEFF] text-sm font-semibold text-[#18142C]"

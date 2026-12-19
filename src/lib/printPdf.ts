@@ -10,6 +10,7 @@ import {
   getFontWidthRatio,
   getStarburstPolygonPoints,
   getStudioBaseWidthPx,
+  resolveEffectiveCardTrimMm,
   resolveSideMediaClipCircle,
   wrapCanvasTextLines,
 } from './cardLayout';
@@ -98,11 +99,16 @@ async function loadImage(src: string): Promise<HTMLImageElement | null> {
 async function renderCardSideToCanvas(params: {
   side: CardSideDesign;
   orientation: 'landscape' | 'vertical';
+  sizing?: {
+    sizingMode?: 'default' | 'image_actual';
+    customWidthPx?: number;
+    customHeightPx?: number;
+  };
   info: Partial<PersonalInformation>;
   qrPngDataUrl?: string;
   includeProofGuides?: boolean;
 }): Promise<HTMLCanvasElement> {
-  const trim = params.orientation === 'vertical' ? CARD_TRIM_VERTICAL_MM : CARD_TRIM_LANDSCAPE_MM;
+  const trim = resolveEffectiveCardTrimMm(params.orientation, params.sizing);
   const fullW = trim.width + CARD_BLEED_MM * 2;
   const fullH = trim.height + CARD_BLEED_MM * 2;
 
@@ -461,8 +467,8 @@ export async function generatePrintReadyPdfBlob(params: {
     throw new Error('Cannot generate print-ready PDF without a verified post-payment QR code.');
   }
 
-  const isVertical = params.design.cardOrientation === 'vertical';
-  const trim = isVertical ? CARD_TRIM_VERTICAL_MM : CARD_TRIM_LANDSCAPE_MM;
+  const trim = resolveEffectiveCardTrimMm(params.design.cardOrientation, params.design);
+  const isPortraitPage = trim.height > trim.width;
   const pageW = +(trim.width + CARD_BLEED_MM * 2).toFixed(2);
   const pageH = +(trim.height + CARD_BLEED_MM * 2).toFixed(2);
 
@@ -470,7 +476,7 @@ export async function generatePrintReadyPdfBlob(params: {
   const includeBack = params.design.includeBackSide !== false;
 
   const pdf = new jsPDF({
-    orientation: isVertical ? 'portrait' : 'landscape',
+    orientation: isPortraitPage ? 'portrait' : 'landscape',
     unit: 'mm',
     format: [pageW, pageH],
     compress: true,
@@ -482,6 +488,7 @@ export async function generatePrintReadyPdfBlob(params: {
     const frontCanvas = await renderCardSideToCanvas({
       side: params.design.frontDesign,
       orientation: params.design.cardOrientation,
+      sizing: params.design,
       info: params.info,
       qrPngDataUrl: params.design.frontDesign.showQrSlot ? params.qrPngDataUrl : undefined,
       includeProofGuides: params.includeProofGuides,
@@ -495,12 +502,13 @@ export async function generatePrintReadyPdfBlob(params: {
     const backCanvas = await renderCardSideToCanvas({
       side: params.design.backDesign,
       orientation: params.design.cardOrientation,
+      sizing: params.design,
       info: params.info,
       qrPngDataUrl: params.design.backDesign.showQrSlot ? params.qrPngDataUrl : undefined,
       includeProofGuides: params.includeProofGuides,
     });
     if (addedFirstPage) {
-      pdf.addPage([pageW, pageH], isVertical ? 'portrait' : 'landscape');
+      pdf.addPage([pageW, pageH], isPortraitPage ? 'portrait' : 'landscape');
     }
     pdf.addImage(backCanvas.toDataURL('image/png'), 'PNG', 0, 0, pageW, pageH, undefined, 'FAST');
     drawCropMarks(pdf, trim.width, trim.height, CARD_BLEED_MM);
@@ -561,6 +569,7 @@ export async function generateCardSidePngBlob(params: {
   const canvas = await renderCardSideToCanvas({
     side: sideSpec,
     orientation: params.design.cardOrientation,
+    sizing: params.design,
     info: params.info,
     qrPngDataUrl: sideSpec.showQrSlot ? params.qrPngDataUrl : undefined,
     includeProofGuides: params.includeProofGuides,

@@ -46,6 +46,7 @@ import {
   applyTargetPositionsOnSide,
   areElementSnapshotsEqual,
   centerGroupOnSide,
+  computeActualSizeMmFromPx,
   computeSnapAndGuidelines,
   distributeTargetsOnSide,
   extractElementSnapshot,
@@ -55,6 +56,7 @@ import {
   normalizeSideElementLayout,
   nudgeTargetsOnSide,
   resetSingleElementOnSide,
+  resolveEffectiveCardTrimMm,
   resolveSideMediaClipCircle,
   wrapCanvasTextLines,
 } from '../src/lib/cardLayout';
@@ -2136,6 +2138,61 @@ describe('Smart Safety Tags Shop, Multi-Profile Types, Auto-Slugs & Family Reuse
     expect(gatewayPanelSrc).toContain('firebase deploy --only functions');
     expect(gatewayPanelSrc).toContain('Blaze (pay-as-you-go)');
     expect(gatewayPanelSrc).toContain('cashfreeWebhook');
+  });
+
+  it('computes actual uploaded template dimensions preserving exact aspect ratio and permits sizing fields in firestore.rules', () => {
+    // 1. Standard 300 DPI conversion (1082 x 709 px -> ~91.6 x 60.0 mm)
+    const landscapeMm = computeActualSizeMmFromPx(1082, 709);
+    expect(landscapeMm.width).toBeCloseTo(91.6, 1);
+    expect(landscapeMm.height).toBeCloseTo(60.0, 1);
+    expect(landscapeMm.width / landscapeMm.height).toBeCloseTo(1082 / 709, 2);
+
+    // 2. Square uploaded template preserves 1:1 ratio
+    const squareMm = computeActualSizeMmFromPx(1200, 1200);
+    expect(squareMm.width).toBe(squareMm.height);
+
+    // 3. Very large image caps longest side to 300 mm while preserving ratio
+    const hugeMm = computeActualSizeMmFromPx(6000, 3000);
+    expect(hugeMm.width).toBe(300);
+    expect(hugeMm.height).toBe(150);
+
+    // 4. Very small image scales up to 25 mm minimum while preserving ratio
+    const tinyMm = computeActualSizeMmFromPx(100, 50);
+    expect(tinyMm.width).toBe(25);
+    expect(tinyMm.height).toBe(12.5);
+
+    // 5. resolveEffectiveCardTrimMm uses custom dims only when sizingMode === 'image_actual'
+    const actualTrim = resolveEffectiveCardTrimMm('landscape', {
+      sizingMode: 'image_actual',
+      customWidthPx: 1200,
+      customHeightPx: 1200,
+    });
+    expect(actualTrim.isCustom).toBe(true);
+    expect(actualTrim.width).toBe(actualTrim.height);
+
+    const defaultTrim = resolveEffectiveCardTrimMm('landscape', {
+      sizingMode: 'default',
+      customWidthPx: 1200,
+      customHeightPx: 1200,
+    });
+    expect(defaultTrim.isCustom).toBe(false);
+    expect(defaultTrim.width).toBe(85.6);
+    expect(defaultTrim.height).toBe(54.0);
+
+    const missingDimsTrim = resolveEffectiveCardTrimMm('vertical', {
+      sizingMode: 'image_actual',
+    });
+    expect(missingDimsTrim.isCustom).toBe(false);
+    expect(missingDimsTrim.width).toBe(54.0);
+    expect(missingDimsTrim.height).toBe(85.6);
+
+    // 6. firestore.rules allows sizingMode, customWidthPx, customHeightPx and bounded dimensions string
+    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    expect(rulesSrc).toContain("'sizingMode'");
+    expect(rulesSrc).toContain("'customWidthPx'");
+    expect(rulesSrc).toContain("'customHeightPx'");
+    expect(rulesSrc).toContain("data.sizingMode in ['default', 'image_actual']");
+    expect(rulesSrc).toContain('data.dimensions is string && data.dimensions.size() >= 3 && data.dimensions.size() <= 32');
   });
 });
 

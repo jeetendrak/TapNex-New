@@ -564,6 +564,9 @@ export const PrinterOrderDetailPage: React.FC = () => {
                 <CardCanvasPreview
                   side={design.frontDesign}
                   orientation={design.cardOrientation}
+                  sizingMode={design.sizingMode}
+                  customWidthPx={design.customWidthPx}
+                  customHeightPx={design.customHeightPx}
                   personalInfo={cardPersonalInfo}
                   actualQrPng={qr?.pngDataUrl}
                   showPrintGuides
@@ -574,6 +577,9 @@ export const PrinterOrderDetailPage: React.FC = () => {
                 <CardCanvasPreview
                   side={design.backDesign}
                   orientation={design.cardOrientation}
+                  sizingMode={design.sizingMode}
+                  customWidthPx={design.customWidthPx}
+                  customHeightPx={design.customHeightPx}
                   personalInfo={cardPersonalInfo}
                   actualQrPng={qr?.pngDataUrl}
                   showPrintGuides

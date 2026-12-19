@@ -25,11 +25,12 @@ import { ColorPaletteField } from './ColorPaletteField';
 import {
   alignTargetsOnSide,
   applyTargetPositionsOnSide,
+  computeActualSizeMmFromPx,
   computeSnapAndGuidelines,
   isSameTarget,
   type AlignAction,
 } from '../lib/cardLayout';
-import { compressImageFileToDataUrl } from '../lib/qrArtwork';
+import { compressImageFileToDataUrl, readImageFileWithDimensions } from '../lib/qrArtwork';
 import {
   mergePricingModes,
   mergePricingTiers,
@@ -348,12 +349,32 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
     }
     setErrorMsg('');
     try {
-      const compressed = await compressImageFileToDataUrl(file, {
-        maxWidth: previewOrientation === 'vertical' ? 709 : 1082,
-        maxHeight: previewOrientation === 'vertical' ? 1082 : 709,
+      const { dataUrl, widthPx, heightPx } = await readImageFileWithDimensions(file, {
+        maxWidth: 1200,
+        maxHeight: 1200,
         maxChars: 260_000,
       });
-      setCurrentSide({ ...currentSide, backgroundImageUrl: compressed });
+      setDraft((prev) => {
+        const nextSide =
+          activeSide === 'front'
+            ? { ...prev.frontSpec, backgroundImageUrl: dataUrl }
+            : { ...prev.backSpec, backgroundImageUrl: dataUrl };
+        const shouldAdoptDims =
+          widthPx > 0 &&
+          heightPx > 0 &&
+          (activeSide === 'front' || !prev.customWidthPx || !prev.customHeightPx);
+        return {
+          ...prev,
+          ...(activeSide === 'front' ? { frontSpec: nextSide } : { backSpec: nextSide }),
+          ...(shouldAdoptDims
+            ? {
+                customWidthPx: widthPx,
+                customHeightPx: heightPx,
+                sizingMode: prev.sizingMode === 'default' ? 'default' : 'image_actual',
+              }
+            : {}),
+        };
+      });
     } catch {
       setErrorMsg('Failed to read image file. Please try PNG, JPG, or WebP.');
     }
@@ -400,6 +421,15 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
       );
       const normalizedFixed = Math.max(0, Number(draft.priceInr) || 0);
       const selectedTierObj = tierOptions.find((t) => t.id === draft.designTier);
+      const hasUploadedBg = Boolean(
+        draft.frontSpec.backgroundImageUrl || draft.backSpec.backgroundImageUrl
+      );
+      const validCustomDims =
+        hasUploadedBg &&
+        typeof draft.customWidthPx === 'number' &&
+        draft.customWidthPx > 0 &&
+        typeof draft.customHeightPx === 'number' &&
+        draft.customHeightPx > 0;
       const cleaned: CardTemplateRecord = {
         ...draft,
         name: draft.name.trim(),
@@ -416,6 +446,9 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
         packNote: draft.packNote ? draft.packNote.trim().slice(0, 140) : undefined,
         tagKeywords: draft.tagKeywords,
         description: (draft.description || '').trim().slice(0, 400),
+        sizingMode: validCustomDims ? (draft.sizingMode || 'image_actual') : 'default',
+        customWidthPx: validCustomDims ? Math.round(draft.customWidthPx!) : undefined,
+        customHeightPx: validCustomDims ? Math.round(draft.customHeightPx!) : undefined,
       };
       await onSave(cleaned);
     } catch (err) {
@@ -521,6 +554,9 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
               <CardCanvasPreview
                 side={currentSide}
                 orientation={previewOrientation}
+                sizingMode={draft.sizingMode}
+                customWidthPx={draft.customWidthPx}
+                customHeightPx={draft.customHeightPx}
                 personalInfo={SAMPLE_PREVIEW_PERSONA}
                 showPrintGuides
                 interactive
@@ -645,8 +681,7 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
                 </div>
 
                 <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5 leading-relaxed">
-                  <strong>Recommended artwork size:</strong>{' '}
-                  {previewOrientation === 'vertical' ? '709 × 1082 px' : '1082 × 709 px'} (300 DPI PNG/JPG). Uploaded designs auto-fit cleanly to the full bleed card dimensions.
+                  <strong>Uploaded artwork size:</strong> Uploaded templates can keep the image&apos;s exact size &amp; aspect ratio or use the standard card size (85.6 × 54 mm). Switch anytime under <strong>Details &amp; Price → Template Size</strong>.
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -658,7 +693,33 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
                   {currentSide.backgroundImageUrl && (
                     <button
                       type="button"
-                      onClick={() => setCurrentSide({ ...currentSide, backgroundImageUrl: '' })}
+                      onClick={() => {
+                        setDraft((prev) => {
+                          const nextFront =
+                            activeSide === 'front'
+                              ? { ...prev.frontSpec, backgroundImageUrl: '' }
+                              : prev.frontSpec;
+                          const nextBack =
+                            activeSide === 'back'
+                              ? { ...prev.backSpec, backgroundImageUrl: '' }
+                              : prev.backSpec;
+                          const hasAnyBg = Boolean(
+                            nextFront.backgroundImageUrl || nextBack.backgroundImageUrl
+                          );
+                          return {
+                            ...prev,
+                            frontSpec: nextFront,
+                            backSpec: nextBack,
+                            ...(hasAnyBg
+                              ? {}
+                              : {
+                                  sizingMode: 'default' as const,
+                                  customWidthPx: undefined,
+                                  customHeightPx: undefined,
+                                }),
+                          };
+                        });
+                      }}
                       className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-rose-200 bg-white text-rose-600 text-xs font-semibold hover:bg-rose-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -1603,6 +1664,87 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
                   />
                 </div>
+
+                {/* Uploaded Template Size Option */}
+                {(() => {
+                  const hasUploadedBg = Boolean(
+                    draft.frontSpec.backgroundImageUrl || draft.backSpec.backgroundImageUrl
+                  );
+                  const hasDims = Boolean(
+                    draft.customWidthPx &&
+                      draft.customWidthPx > 0 &&
+                      draft.customHeightPx &&
+                      draft.customHeightPx > 0
+                  );
+                  const actualMm = hasDims
+                    ? computeActualSizeMmFromPx(draft.customWidthPx!, draft.customHeightPx!)
+                    : null;
+                  const canUseActual = hasUploadedBg && hasDims;
+                  return (
+                    <div className="p-3.5 rounded-xl border border-[#E9E4F5] bg-[#FAF9FE] space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#18142C]">
+                          Template Size (Uploaded Templates Only)
+                        </span>
+                        {canUseActual && actualMm && (
+                          <span className="text-[11px] font-mono text-slate-600">
+                            {Math.round(draft.customWidthPx!)} × {Math.round(draft.customHeightPx!)} px ·{' '}
+                            {actualMm.width.toFixed(1)} × {actualMm.height.toFixed(1)} mm
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <label
+                          className={`flex items-start gap-2 p-2.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                            (draft.sizingMode || 'default') === 'default'
+                              ? 'border-[#7C3AED] bg-white text-[#18142C] font-semibold'
+                              : 'border-[#E9E4F5] bg-white/60 text-slate-600'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="modal-template-sizing-mode"
+                            checked={(draft.sizingMode || 'default') === 'default'}
+                            onChange={() => setDraft({ ...draft, sizingMode: 'default' })}
+                            className="mt-0.5 accent-[#7C3AED]"
+                          />
+                          <span>
+                            Default Card Size
+                            <span className="block text-[10.5px] font-normal text-slate-500">
+                              Standard 85.6 × 54.0 mm
+                            </span>
+                          </span>
+                        </label>
+                        <label
+                          className={`flex items-start gap-2 p-2.5 rounded-lg border text-xs transition-colors ${
+                            !canUseActual
+                              ? 'opacity-55 cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400'
+                              : draft.sizingMode === 'image_actual'
+                              ? 'border-[#7C3AED] bg-white text-[#18142C] font-semibold cursor-pointer'
+                              : 'border-[#E9E4F5] bg-white/60 text-slate-600 cursor-pointer'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="modal-template-sizing-mode"
+                            disabled={!canUseActual}
+                            checked={draft.sizingMode === 'image_actual' && canUseActual}
+                            onChange={() => setDraft({ ...draft, sizingMode: 'image_actual' })}
+                            className="mt-0.5 accent-[#7C3AED]"
+                          />
+                          <span>
+                            Image Actual Size
+                            <span className="block text-[10.5px] font-normal text-slate-500">
+                              {canUseActual && actualMm
+                                ? `Exact image ratio (${actualMm.width.toFixed(1)} × ${actualMm.height.toFixed(1)} mm)`
+                                : 'Upload a background image first'}
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="flex flex-wrap gap-5 pt-1">
                   <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">

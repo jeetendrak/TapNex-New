@@ -9,8 +9,7 @@ import {
   getStudioBaseWidthPx,
   getTargetPositionPct,
   isSameTarget,
-  mmToTrimHeightPct,
-  mmToTrimWidthPct,
+  resolveEffectiveCardTrimMm,
   resolveSideMediaClipCircle,
   type SelectableCardTarget,
 } from '../lib/cardLayout';
@@ -22,6 +21,9 @@ export type CardCanvasTarget = SelectableCardTarget;
 interface CardCanvasPreviewProps {
   side: CardSideDesign;
   orientation: 'landscape' | 'vertical';
+  sizingMode?: 'default' | 'image_actual';
+  customWidthPx?: number;
+  customHeightPx?: number;
   personalInfo: Partial<PersonalInformation>;
   /**
    * CRITICAL BUSINESS RULE:
@@ -64,6 +66,9 @@ interface CardCanvasPreviewProps {
 export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
   side,
   orientation,
+  sizingMode,
+  customWidthPx,
+  customHeightPx,
   personalInfo,
   actualQrPng,
   showPrintGuides = false,
@@ -129,7 +134,28 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
   }, [activeEditingId]);
 
   const isVertical = orientation === 'vertical';
-  const aspectRatio = isVertical ? '54 / 85.6' : '85.6 / 54';
+  const effectiveTrim = resolveEffectiveCardTrimMm(orientation, {
+    sizingMode,
+    customWidthPx,
+    customHeightPx,
+  });
+  const toTrimWidthPct = (mm: number) => (mm / effectiveTrim.width) * 100;
+  const toTrimHeightPct = (mm: number) => (mm / effectiveTrim.height) * 100;
+  const aspectRatio = effectiveTrim.isCustom
+    ? `${Math.round(customWidthPx!)} / ${Math.round(customHeightPx!)}`
+    : isVertical
+    ? '54 / 85.6'
+    : '85.6 / 54';
+  const customRatio = effectiveTrim.isCustom ? customWidthPx! / Math.max(1, customHeightPx!) : 1;
+  const maxWidthClass = effectiveTrim.isCustom
+    ? customRatio < 0.78
+      ? 'max-w-[270px]'
+      : customRatio < 1.15
+      ? 'max-w-[340px]'
+      : 'max-w-[440px]'
+    : isVertical
+    ? 'max-w-[270px]'
+    : 'max-w-[440px]';
 
   const bgStyle: React.CSSProperties = side.gradientTo
     ? { background: `linear-gradient(135deg, ${side.backgroundColor}, ${side.gradientTo})` }
@@ -200,14 +226,14 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
       const dist = Math.hypot(e.clientX - resizingLogo.startX, e.clientY - resizingLogo.startY);
       if (!resizingLogo.moved && dist < 2) return;
 
-      const trim = getCardTrimMm(orientation);
+      const trim = effectiveTrim;
       const dxPct = ((e.clientX - resizingLogo.startX) / cardBox.width) * 100;
       const dyPct = ((e.clientY - resizingLogo.startY) / cardBox.height) * 100;
 
-      const origWPct = mmToTrimWidthPct(resizingLogo.origWidthMm, orientation);
-      const origHPct = mmToTrimHeightPct(resizingLogo.origHeightMm, orientation);
-      const minWPct = mmToTrimWidthPct(4, orientation);
-      const minHPct = mmToTrimHeightPct(4, orientation);
+      const origWPct = toTrimWidthPct(resizingLogo.origWidthMm);
+      const origHPct = toTrimHeightPct(resizingLogo.origHeightMm);
+      const minWPct = toTrimWidthPct(4);
+      const minHPct = toTrimHeightPct(4);
 
       let nextWPct = resizingLogo.corner.includes('e') ? origWPct + dxPct : origWPct - dxPct;
       let nextHPct = resizingLogo.corner.includes('s') ? origHPct + dyPct : origHPct - dyPct;
@@ -222,13 +248,13 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
         if (Math.abs(dxPct) >= Math.abs(dyPct)) {
           const lockedHmm = Math.max(4, Math.min(trim.height, candWmm / aspect));
           const lockedWmm = lockedHmm * aspect;
-          nextWPct = mmToTrimWidthPct(lockedWmm, orientation);
-          nextHPct = mmToTrimHeightPct(lockedHmm, orientation);
+          nextWPct = toTrimWidthPct(lockedWmm);
+          nextHPct = toTrimHeightPct(lockedHmm);
         } else {
           const lockedWmm = Math.max(4, Math.min(trim.width, candHmm * aspect));
           const lockedHmm = lockedWmm / aspect;
-          nextWPct = mmToTrimWidthPct(lockedWmm, orientation);
-          nextHPct = mmToTrimHeightPct(lockedHmm, orientation);
+          nextWPct = toTrimWidthPct(lockedWmm);
+          nextHPct = toTrimHeightPct(lockedHmm);
         }
       }
 
@@ -239,8 +265,8 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
         Math.max(4, Math.min(trim.height, (nextHPct / 100) * trim.height)).toFixed(1)
       );
 
-      const finalWPct = mmToTrimWidthPct(nextWidthMm, orientation);
-      const finalHPct = mmToTrimHeightPct(nextHeightMm, orientation);
+      const finalWPct = toTrimWidthPct(nextWidthMm);
+      const finalHPct = toTrimHeightPct(nextHeightMm);
 
       const rawX = resizingLogo.corner.includes('w')
         ? resizingLogo.origX + origWPct - finalWPct
@@ -277,14 +303,14 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
       window.removeEventListener('pointerup', handleResizeUp);
       window.removeEventListener('pointercancel', handleResizeUp);
     };
-  }, [resizingLogo, onResizeLogo, onDragEnd, orientation]);
+  }, [resizingLogo, onResizeLogo, onDragEnd, effectiveTrim]);
 
   const startLogoResize = (e: React.PointerEvent, corner: 'nw' | 'ne' | 'sw' | 'se') => {
     e.stopPropagation();
     e.preventDefault();
     if (!interactive || !onResizeLogo) return;
     const cardBox = containerRef.current?.getBoundingClientRect();
-    const trim = getCardTrimMm(orientation);
+    const trim = effectiveTrim;
     const origWidthMm = side.logoWidthMm || 14;
     let origHeightMm = side.logoHeightMm || 0;
     if (!origHeightMm) {
@@ -378,9 +404,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
           if (activeEditingId) commitInlineEdit();
           onSelectTarget?.(null);
         }}
-        className={`relative w-full overflow-hidden rounded-xl shadow-md border border-slate-300 select-none ${
-          isVertical ? 'max-w-[270px]' : 'max-w-[440px]'
-        }`}
+        className={`relative w-full overflow-hidden rounded-xl shadow-md border border-slate-300 select-none ${maxWidthClass}`}
         style={{ aspectRatio, containerType: 'inline-size', ...bgStyle }}
       >
         {/* Fixed Fit-to-Size Background Image */}
@@ -390,7 +414,9 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
             alt="Card background"
             referrerPolicy="no-referrer"
             draggable={false}
-            className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover"
+            className={`pointer-events-none select-none absolute inset-0 w-full h-full ${
+              effectiveTrim.isCustom ? 'object-contain' : 'object-cover'
+            }`}
           />
         )}
 
@@ -409,7 +435,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
           <>
             <div
               className="pointer-events-none absolute inset-[3.3%] border border-dashed border-cyan-400/90 rounded-sm"
-              title="Trim Line (85.6 x 54 mm)"
+              title={`Trim Line (${effectiveTrim.width.toFixed(1)} x ${effectiveTrim.height.toFixed(1)} mm)`}
             />
             <div
               className="pointer-events-none absolute inset-[7.5%] border border-dashed border-emerald-400/90 rounded-sm"
@@ -518,10 +544,10 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
 
           const renderLogoLayer = (clip?: MediaClipCircleSpec) => {
             if (!side.logoDataUrl) return null;
-            const logoWidthTrimPct = mmToTrimWidthPct(side.logoWidthMm || 14, orientation);
+            const logoWidthTrimPct = toTrimWidthPct(side.logoWidthMm || 14);
             const hasExplicitHeight = Boolean(side.logoHeightMm && side.logoHeightMm > 0);
             const logoHeightTrimPct = hasExplicitHeight
-              ? mmToTrimHeightPct(side.logoHeightMm!, orientation)
+              ? toTrimHeightPct(side.logoHeightMm!)
               : undefined;
             const leftPct = clip ? ((side.logoX - clip.xPct) / clip.widthPct) * 100 : side.logoX;
             const topPct = clip ? ((side.logoY - clip.yPct) / clip.heightPct) * 100 : side.logoY;
@@ -604,7 +630,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
                 : side.avatarShape === 'rounded'
                 ? 'rounded-2xl'
                 : 'rounded-none';
-            const avatarWidthTrimPct = mmToTrimWidthPct(side.avatarSizeMm || 13, orientation);
+            const avatarWidthTrimPct = toTrimWidthPct(side.avatarSizeMm || 13);
             const leftPct = clip ? ((side.avatarX - clip.xPct) / clip.widthPct) * 100 : side.avatarX;
             const topPct = clip ? ((side.avatarY - clip.yPct) / clip.heightPct) * 100 : side.avatarY;
             const widthPct = clip ? (avatarWidthTrimPct / clip.widthPct) * 100 : avatarWidthTrimPct;
@@ -790,7 +816,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
           const isCurved = Math.abs(el.curveDeg || 0) >= 3;
 
           if (isCurved) {
-            const trim = getCardTrimMm(orientation);
+            const trim = effectiveTrim;
             const fontSizeMm = fontRatio * trim.width;
             const letterSpacingMm = el.letterSpacingPx ? (el.letterSpacingPx / studioBasePx) * trim.width : 0;
             const arc = getCurvedTextArcGeometry({
@@ -917,7 +943,7 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
             style={{
               left: `${side.qrSlotX}%`,
               top: `${side.qrSlotY}%`,
-              width: `${mmToTrimWidthPct(side.qrSizeMm || 17, orientation)}%`,
+              width: `${toTrimWidthPct(side.qrSizeMm || 17)}%`,
               aspectRatio: '1 / 1',
             }}
             className={`absolute bg-white rounded-md p-1 flex items-center justify-center shadow-xs border border-slate-200 focus:outline-none ${
@@ -965,7 +991,14 @@ export const CardCanvasPreview: React.FC<CardCanvasPreviewProps> = ({
 
       {showPrintGuides && (
         <div className="mt-2 flex flex-wrap items-center justify-center gap-3 text-[11px] font-mono text-slate-500">
-          <span>Trim: {isVertical ? '54.0 × 85.6 mm' : '85.6 × 54.0 mm'}</span>
+          {effectiveTrim.isCustom ? (
+            <span>
+              Actual Size: {Math.round(customWidthPx!)} × {Math.round(customHeightPx!)} px ·{' '}
+              {effectiveTrim.width.toFixed(1)} × {effectiveTrim.height.toFixed(1)} mm
+            </span>
+          ) : (
+            <span>Trim: {isVertical ? '54.0 × 85.6 mm' : '85.6 × 54.0 mm'}</span>
+          )}
           <span>·</span>
           <span className="text-cyan-700">Bleed: 3.0 mm</span>
           <span>·</span>

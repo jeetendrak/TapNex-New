@@ -1019,6 +1019,9 @@ export const CustomerOverviewPage: React.FC = () => {
           frontDesign={activeDesign.frontDesign}
           backDesign={activeDesign.backDesign}
           orientation={activeDesign.cardOrientation}
+          sizingMode={activeDesign.sizingMode}
+          customWidthPx={activeDesign.customWidthPx}
+          customHeightPx={activeDesign.customHeightPx}
           includeFrontSide={activeDesign.includeFrontSide !== false}
           includeBackSide={activeDesign.includeBackSide !== false}
           personalInfo={activeProfile?.personalInformation || {}}

@@ -111,7 +111,8 @@ import {
 import { sanitizeRichBioHtml } from '../../lib/richText';
 import { exportRowsToCsv, exportRowsToExcel } from '../../lib/exportUtils';
 import { downloadBlob, generateCardSidePngBlob, generatePrintReadyPdfBlob } from '../../lib/printPdf';
-import { compressImageFileToDataUrl, generatePrinterAuthId } from '../../lib/qrArtwork';
+import { computeActualSizeMmFromPx } from '../../lib/cardLayout';
+import { readImageFileWithDimensions, generatePrinterAuthId } from '../../lib/qrArtwork';
 import { mergePricingModes, mergePricingTiers, resolveCardPricing } from '../../lib/pricing';
 import {
   buildTemplateFieldElements,
@@ -2513,6 +2514,9 @@ export const AdminOrderDetailPage: React.FC = () => {
                     <CardCanvasPreview
                       side={design.frontDesign}
                       orientation={design.cardOrientation}
+                      sizingMode={design.sizingMode}
+                      customWidthPx={design.customWidthPx}
+                      customHeightPx={design.customHeightPx}
                       personalInfo={cardPersonalInfo}
                       actualQrPng={qr?.pngDataUrl}
                       showPrintGuides
@@ -2523,6 +2527,9 @@ export const AdminOrderDetailPage: React.FC = () => {
                     <CardCanvasPreview
                       side={design.backDesign}
                       orientation={design.cardOrientation}
+                      sizingMode={design.sizingMode}
+                      customWidthPx={design.customWidthPx}
+                      customHeightPx={design.customHeightPx}
                       personalInfo={cardPersonalInfo}
                       actualQrPng={qr?.pngDataUrl}
                       showPrintGuides
@@ -2590,6 +2597,9 @@ export const AdminCardTemplatesPage: React.FC = () => {
   const [bgColor, setBgColor] = useState('#0B1D3A');
   const [draftFrontBgImage, setDraftFrontBgImage] = useState('');
   const [draftBackBgImage, setDraftBackBgImage] = useState('');
+  const [newSizingMode, setNewSizingMode] = useState<'default' | 'image_actual'>('default');
+  const [newCustomWidthPx, setNewCustomWidthPx] = useState<number | undefined>(undefined);
+  const [newCustomHeightPx, setNewCustomHeightPx] = useState<number | undefined>(undefined);
   const [newActive, setNewActive] = useState(true);
   const [newIsDefault, setNewIsDefault] = useState(false);
   const [newSupportsBackSide, setNewSupportsBackSide] = useState(true);
@@ -2658,6 +2668,14 @@ export const AdminCardTemplatesPage: React.FC = () => {
       isDefault: newIsDefault,
       supportsVertical: true,
       supportsBackSide: newSupportsBackSide,
+      sizingMode:
+        (draftFrontBgImage || draftBackBgImage) && newCustomWidthPx && newCustomHeightPx
+          ? newSizingMode
+          : 'default',
+      customWidthPx:
+        (draftFrontBgImage || draftBackBgImage) && newCustomWidthPx ? newCustomWidthPx : undefined,
+      customHeightPx:
+        (draftFrontBgImage || draftBackBgImage) && newCustomHeightPx ? newCustomHeightPx : undefined,
       frontSpec: {
         ...JSON.parse(JSON.stringify(base.frontSpec)),
         backgroundColor: bgColor,
@@ -2684,6 +2702,9 @@ export const AdminCardTemplatesPage: React.FC = () => {
     setDescription('');
     setDraftFrontBgImage('');
     setDraftBackBgImage('');
+    setNewSizingMode('default');
+    setNewCustomWidthPx(undefined);
+    setNewCustomHeightPx(undefined);
     setNewActive(true);
     setNewIsDefault(false);
     setNewSupportsBackSide(true);
@@ -2720,14 +2741,17 @@ export const AdminCardTemplatesPage: React.FC = () => {
   const handleQuickUploadExistingBg = async (tpl: CardTemplateRecord, file: File) => {
     if (!userRecord) return;
     try {
-      const compressed = await compressImageFileToDataUrl(file, {
-        maxWidth: 1082,
-        maxHeight: 709,
+      const { dataUrl, widthPx, heightPx } = await readImageFileWithDimensions(file, {
+        maxWidth: 1200,
+        maxHeight: 1200,
         maxChars: 260_000,
       });
       const updated: CardTemplateRecord = {
         ...tpl,
-        frontSpec: { ...tpl.frontSpec, backgroundImageUrl: compressed },
+        sizingMode: tpl.sizingMode === 'default' ? 'default' : widthPx > 0 && heightPx > 0 ? 'image_actual' : tpl.sizingMode,
+        customWidthPx: widthPx > 0 ? widthPx : tpl.customWidthPx,
+        customHeightPx: heightPx > 0 ? heightPx : tpl.customHeightPx,
+        frontSpec: { ...tpl.frontSpec, backgroundImageUrl: dataUrl },
       };
       await saveCardTemplate(updated, { uid: userRecord.uid, email: userRecord.email, role: userRecord.role });
       await load();
@@ -2922,13 +2946,18 @@ export const AdminCardTemplatesPage: React.FC = () => {
                     const f = e.target.files?.[0];
                     e.target.value = '';
                     if (!f) return;
-                    const dataUrl = await compressImageFileToDataUrl(f, {
-                      maxWidth: 1082,
-                      maxHeight: 709,
+                    const { dataUrl, widthPx, heightPx } = await readImageFileWithDimensions(f, {
+                      maxWidth: 1200,
+                      maxHeight: 1200,
                       maxChars: 260_000,
                     });
                     setDraftFrontBgImage(dataUrl);
-                    notify('Front background attached', 'Open "Customize Layout" to adjust text/QR over your image.', 'info');
+                    if (widthPx > 0 && heightPx > 0) {
+                      setNewCustomWidthPx(widthPx);
+                      setNewCustomHeightPx(heightPx);
+                      setNewSizingMode('image_actual');
+                    }
+                    notify('Front background attached', 'Size defaulted to Image Actual Size. You can switch to Default Card Size below.', 'info');
                   }}
                 />
               </label>
@@ -2943,12 +2972,17 @@ export const AdminCardTemplatesPage: React.FC = () => {
                     const f = e.target.files?.[0];
                     e.target.value = '';
                     if (!f) return;
-                    const dataUrl = await compressImageFileToDataUrl(f, {
-                      maxWidth: 1082,
-                      maxHeight: 709,
+                    const { dataUrl, widthPx, heightPx } = await readImageFileWithDimensions(f, {
+                      maxWidth: 1200,
+                      maxHeight: 1200,
                       maxChars: 260_000,
                     });
                     setDraftBackBgImage(dataUrl);
+                    if ((!newCustomWidthPx || !newCustomHeightPx) && widthPx > 0 && heightPx > 0) {
+                      setNewCustomWidthPx(widthPx);
+                      setNewCustomHeightPx(heightPx);
+                      setNewSizingMode('image_actual');
+                    }
                     notify('Back background attached', 'Back artwork added to your new template.', 'info');
                   }}
                 />
@@ -2959,6 +2993,9 @@ export const AdminCardTemplatesPage: React.FC = () => {
                   onClick={() => {
                     setDraftFrontBgImage('');
                     setDraftBackBgImage('');
+                    setNewSizingMode('default');
+                    setNewCustomWidthPx(undefined);
+                    setNewCustomHeightPx(undefined);
                   }}
                   className="text-xs text-rose-600 hover:underline"
                 >
@@ -3023,6 +3060,29 @@ export const AdminCardTemplatesPage: React.FC = () => {
               </label>
             </div>
             <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-2">
+                <label className="text-[11px] font-medium text-slate-500">Template Size:</label>
+                <select
+                  value={
+                    (draftFrontBgImage || draftBackBgImage) && newCustomWidthPx && newCustomHeightPx
+                      ? newSizingMode
+                      : 'default'
+                  }
+                  disabled={!(draftFrontBgImage || draftBackBgImage)}
+                  onChange={(e) => setNewSizingMode(e.target.value as 'default' | 'image_actual')}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <option value="default">Default Card Size (85.6 × 54 mm)</option>
+                  <option value="image_actual">
+                    {newCustomWidthPx && newCustomHeightPx
+                      ? (() => {
+                          const mm = computeActualSizeMmFromPx(newCustomWidthPx, newCustomHeightPx);
+                          return `Image Actual Size (${Math.round(newCustomWidthPx)}×${Math.round(newCustomHeightPx)} px · ${mm.width.toFixed(1)}×${mm.height.toFixed(1)} mm)`;
+                        })()
+                      : 'Image Actual Size (Upload image first)'}
+                  </option>
+                </select>
+              </div>
               <div className="flex items-center gap-2">
                 <label className="text-[11px] font-medium text-slate-500">Pricing Tier:</label>
                 <select
@@ -3214,6 +3274,9 @@ export const AdminCardTemplatesPage: React.FC = () => {
                   <CardCanvasPreview
                     side={t.frontSpec}
                     orientation="landscape"
+                    sizingMode={t.sizingMode}
+                    customWidthPx={t.customWidthPx}
+                    customHeightPx={t.customHeightPx}
                     personalInfo={{
                       fullName: 'Your Name',
                       jobTitle: 'Your Designation',
@@ -3232,6 +3295,9 @@ export const AdminCardTemplatesPage: React.FC = () => {
                       {t.cardType} · {t.category || 'Standard'}
                       {t.profileType && t.profileType !== 'all' ? ` · ${t.profileType.toUpperCase()}` : ''}
                       {t.supportsBackSide === false ? ' · Front Only' : ''}
+                      {t.sizingMode === 'image_actual' && t.customWidthPx && t.customHeightPx
+                        ? ' · Actual Size'
+                        : ''}
                     </p>
                   </div>
                   <div className="text-right shrink-0">
@@ -4632,6 +4698,9 @@ export const AdminApprovedDesignsPage: React.FC = () => {
                       <CardCanvasPreview
                         side={d.frontDesign}
                         orientation={d.cardOrientation}
+                        sizingMode={d.sizingMode}
+                        customWidthPx={d.customWidthPx}
+                        customHeightPx={d.customHeightPx}
                         personalInfo={prof?.personalInformation || {}}
                       />
                     </div>
@@ -4640,6 +4709,9 @@ export const AdminApprovedDesignsPage: React.FC = () => {
                       <CardCanvasPreview
                         side={d.backDesign}
                         orientation={d.cardOrientation}
+                        sizingMode={d.sizingMode}
+                        customWidthPx={d.customWidthPx}
+                        customHeightPx={d.customHeightPx}
                         personalInfo={prof?.personalInformation || {}}
                       />
                     </div>

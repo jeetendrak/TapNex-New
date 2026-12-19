@@ -74,6 +74,7 @@ import {
   mmToTrimWidthPct,
   nudgeTargetsOnSide,
   resetSingleElementOnSide,
+  resolveEffectiveCardTrimMm,
   resolveSideMediaClipCircle,
   type AlignAction,
   type CardElementSnapshot,
@@ -530,6 +531,9 @@ export const CustomerCardStudioPage: React.FC = () => {
       templateName: selectedTpl.name,
       cardTechnology,
       cardOrientation: orientation,
+      sizingMode: selectedTpl.sizingMode,
+      customWidthPx: selectedTpl.customWidthPx,
+      customHeightPx: selectedTpl.customHeightPx,
       includeFrontSide: effFront,
       includeBackSide: effBack,
       frontDesign,
@@ -1604,6 +1608,7 @@ export const CustomerCardStudioPage: React.FC = () => {
     setSaving(true);
     try {
       const designId = `des_${effectiveOwnerUid.slice(0, 8)}_${Date.now()}`;
+      const effTrim = resolveEffectiveCardTrimMm(orientation, selectedTpl);
       const record: CardDesignRecord = {
         designId,
         uid: effectiveOwnerUid,
@@ -1613,9 +1618,17 @@ export const CustomerCardStudioPage: React.FC = () => {
         frontDesign,
         backDesign,
         cardOrientation: orientation,
+        sizingMode: effTrim.isCustom ? 'image_actual' : 'default',
+        ...(effTrim.isCustom
+          ? { customWidthPx: selectedTpl.customWidthPx, customHeightPx: selectedTpl.customHeightPx }
+          : {}),
         includeFrontSide: effectiveIncludeFront,
         includeBackSide: effectiveIncludeBack,
-        dimensions: orientation === 'vertical' ? '54x85.6mm' : '85.6x54mm',
+        dimensions: effTrim.isCustom
+          ? `${effTrim.width}x${effTrim.height}mm`
+          : orientation === 'vertical'
+          ? '54x85.6mm'
+          : '85.6x54mm',
         bleed: '3mm',
         approved: false,
         locked: false,
@@ -1674,6 +1687,7 @@ export const CustomerCardStudioPage: React.FC = () => {
             : approvalChecked;
       const nextVersion = updatingExisting ? (Number(editingDesign!.version) || 1) + 1 : 1;
 
+      const effTrim = resolveEffectiveCardTrimMm(orientation, selectedTpl);
       const record: Omit<CardDesignRecord, 'createdAt' | 'updatedAt'> = {
         designId: targetDesignId,
         uid: effectiveOwnerUid,
@@ -1684,9 +1698,17 @@ export const CustomerCardStudioPage: React.FC = () => {
         frontDesign,
         backDesign,
         cardOrientation: orientation,
+        sizingMode: effTrim.isCustom ? 'image_actual' : 'default',
+        ...(effTrim.isCustom
+          ? { customWidthPx: selectedTpl.customWidthPx, customHeightPx: selectedTpl.customHeightPx }
+          : {}),
         includeFrontSide: effectiveIncludeFront,
         includeBackSide: effectiveIncludeBack,
-        dimensions: orientation === 'vertical' ? '54x85.6mm' : '85.6x54mm',
+        dimensions: effTrim.isCustom
+          ? `${effTrim.width}x${effTrim.height}mm`
+          : orientation === 'vertical'
+          ? '54x85.6mm'
+          : '85.6x54mm',
         bleed: '3mm',
         approved: nextApproved,
         locked: updatingExisting ? Boolean(editingDesign!.locked) : false,
@@ -1747,6 +1769,7 @@ export const CustomerCardStudioPage: React.FC = () => {
     setSaving(true);
     try {
       const designId = `des_${userRecord.uid.slice(0, 8)}_${Date.now()}`;
+      const effTrim = resolveEffectiveCardTrimMm(orientation, selectedTpl);
       const prepared = await saveCardDesign({
         designId,
         uid: userRecord.uid,
@@ -1756,9 +1779,17 @@ export const CustomerCardStudioPage: React.FC = () => {
         frontDesign,
         backDesign,
         cardOrientation: orientation,
+        sizingMode: effTrim.isCustom ? 'image_actual' : 'default',
+        ...(effTrim.isCustom
+          ? { customWidthPx: selectedTpl.customWidthPx, customHeightPx: selectedTpl.customHeightPx }
+          : {}),
         includeFrontSide: effectiveIncludeFront,
         includeBackSide: effectiveIncludeBack,
-        dimensions: orientation === 'vertical' ? '54x85.6mm' : '85.6x54mm',
+        dimensions: effTrim.isCustom
+          ? `${effTrim.width}x${effTrim.height}mm`
+          : orientation === 'vertical'
+          ? '54x85.6mm'
+          : '85.6x54mm',
         bleed: '3mm',
         approved: true,
         locked: false,
@@ -2371,6 +2402,9 @@ export const CustomerCardStudioPage: React.FC = () => {
               <CardCanvasPreview
                 side={currentSide}
                 orientation={orientation}
+                sizingMode={selectedTpl.sizingMode}
+                customWidthPx={selectedTpl.customWidthPx}
+                customHeightPx={selectedTpl.customHeightPx}
                 personalInfo={effectiveProfileInfo}
                 showPrintGuides
                 interactive
@@ -4794,10 +4828,20 @@ export const CustomerCardStudioPage: React.FC = () => {
         open={previewModalOpen}
         onClose={() => setPreviewModalOpen(false)}
         title="Customized Card Design Preview"
-        subtitle={`${selectedTpl.name} · ${orientation === 'vertical' ? '54.0 × 85.6 mm Vertical' : '85.6 × 54.0 mm Landscape'}`}
+        subtitle={`${selectedTpl.name} · ${(() => {
+          const eff = resolveEffectiveCardTrimMm(orientation, selectedTpl);
+          return eff.isCustom
+            ? `${eff.width.toFixed(1)} × ${eff.height.toFixed(1)} mm (Actual Size)`
+            : orientation === 'vertical'
+            ? '54.0 × 85.6 mm Vertical'
+            : '85.6 × 54.0 mm Landscape';
+        })()}`}
         frontDesign={frontDesign}
         backDesign={backDesign}
         orientation={orientation}
+        sizingMode={selectedTpl.sizingMode}
+        customWidthPx={selectedTpl.customWidthPx}
+        customHeightPx={selectedTpl.customHeightPx}
         includeFrontSide={effectiveIncludeFront}
         includeBackSide={effectiveIncludeBack}
         personalInfo={effectiveProfileInfo}
@@ -5422,6 +5466,9 @@ export const CustomerCheckoutPage: React.FC = () => {
                   : design.frontDesign
               }
               orientation={design.cardOrientation}
+              sizingMode={design.sizingMode}
+              customWidthPx={design.customWidthPx}
+              customHeightPx={design.customHeightPx}
               personalInfo={buildEffectiveProfileInfo(profile, userRecord)}
             />
             <div className="flex items-center justify-between pt-3 border-t border-[#F0ECF9]">
@@ -5486,6 +5533,9 @@ export const CustomerCheckoutPage: React.FC = () => {
         frontDesign={design.frontDesign}
         backDesign={design.backDesign}
         orientation={design.cardOrientation}
+        sizingMode={design.sizingMode}
+        customWidthPx={design.customWidthPx}
+        customHeightPx={design.customHeightPx}
         includeFrontSide={design.includeFrontSide !== false}
         includeBackSide={design.includeBackSide !== false}
         personalInfo={buildEffectiveProfileInfo(profile, userRecord)}
@@ -5821,6 +5871,9 @@ export const CustomerOrdersPage: React.FC<{ initialTab?: 'orders' | 'tracking' }
           frontDesign={previewDesign.frontDesign}
           backDesign={previewDesign.backDesign}
           orientation={previewDesign.cardOrientation}
+          sizingMode={previewDesign.sizingMode}
+          customWidthPx={previewDesign.customWidthPx}
+          customHeightPx={previewDesign.customHeightPx}
           includeFrontSide={previewDesign.includeFrontSide !== false}
           includeBackSide={previewDesign.includeBackSide !== false}
           personalInfo={previewProfileInfo}

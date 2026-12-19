@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { CreditCard, Eye, RefreshCw, X } from 'lucide-react';
 import { CardCanvasPreview } from './CardCanvasPreview';
+import { resolveEffectiveCardTrimMm } from '../lib/cardLayout';
 import type { CardSideDesign, PersonalInformation } from '../types';
 
 interface CardDesignPreviewModalProps {
@@ -11,6 +12,9 @@ interface CardDesignPreviewModalProps {
   frontDesign: CardSideDesign;
   backDesign: CardSideDesign;
   orientation: 'landscape' | 'vertical';
+  sizingMode?: 'default' | 'image_actual';
+  customWidthPx?: number;
+  customHeightPx?: number;
   includeFrontSide?: boolean;
   includeBackSide?: boolean;
   personalInfo: Partial<PersonalInformation>;
@@ -26,6 +30,9 @@ export const CardDesignPreviewModal: React.FC<CardDesignPreviewModalProps> = ({
   frontDesign,
   backDesign,
   orientation,
+  sizingMode,
+  customWidthPx,
+  customHeightPx,
   includeFrontSide = true,
   includeBackSide = true,
   personalInfo,
@@ -55,7 +62,17 @@ export const CardDesignPreviewModal: React.FC<CardDesignPreviewModalProps> = ({
             <div className="min-w-0">
               <div className="text-sm font-display font-bold truncate">{title}</div>
               <div className="text-[11px] text-slate-300 truncate">
-                {subtitle || `${orientation === 'vertical' ? '54.0 × 85.6 mm Vertical' : '85.6 × 54.0 mm Landscape'} · Finished Card Mockup`}
+                {subtitle ||
+                  (() => {
+                    const eff = resolveEffectiveCardTrimMm(orientation, {
+                      sizingMode,
+                      customWidthPx,
+                      customHeightPx,
+                    });
+                    return eff.isCustom
+                      ? `${eff.width.toFixed(1)} × ${eff.height.toFixed(1)} mm (${Math.round(customWidthPx!)} × ${Math.round(customHeightPx!)} px) · Actual Size Mockup`
+                      : `${orientation === 'vertical' ? '54.0 × 85.6 mm Vertical' : '85.6 × 54.0 mm Landscape'} · Finished Card Mockup`;
+                  })()}
               </div>
             </div>
           </div>
@@ -130,6 +147,9 @@ export const CardDesignPreviewModal: React.FC<CardDesignPreviewModalProps> = ({
                 <CardCanvasPreview
                   side={showFront ? frontDesign : backDesign}
                   orientation={orientation}
+                  sizingMode={sizingMode}
+                  customWidthPx={customWidthPx}
+                  customHeightPx={customHeightPx}
                   personalInfo={personalInfo}
                   actualQrPng={(showFront ? frontDesign.showQrSlot : backDesign.showQrSlot) ? actualQrPng : undefined}
                 />
@@ -146,6 +166,9 @@ export const CardDesignPreviewModal: React.FC<CardDesignPreviewModalProps> = ({
                   <CardCanvasPreview
                     side={frontDesign}
                     orientation={orientation}
+                    sizingMode={sizingMode}
+                    customWidthPx={customWidthPx}
+                    customHeightPx={customHeightPx}
                     personalInfo={personalInfo}
                     actualQrPng={frontDesign.showQrSlot ? actualQrPng : undefined}
                   />
@@ -161,6 +184,9 @@ export const CardDesignPreviewModal: React.FC<CardDesignPreviewModalProps> = ({
                   <CardCanvasPreview
                     side={backDesign}
                     orientation={orientation}
+                    sizingMode={sizingMode}
+                    customWidthPx={customWidthPx}
+                    customHeightPx={customHeightPx}
                     personalInfo={personalInfo}
                     actualQrPng={backDesign.showQrSlot ? actualQrPng : undefined}
                   />
@@ -176,6 +202,9 @@ export const CardDesignPreviewModal: React.FC<CardDesignPreviewModalProps> = ({
                 <CardCanvasPreview
                   side={flippedToBack ? backDesign : frontDesign}
                   orientation={orientation}
+                  sizingMode={sizingMode}
+                  customWidthPx={customWidthPx}
+                  customHeightPx={customHeightPx}
                   personalInfo={personalInfo}
                   actualQrPng={(flippedToBack ? backDesign.showQrSlot : frontDesign.showQrSlot) ? actualQrPng : undefined}
                 />

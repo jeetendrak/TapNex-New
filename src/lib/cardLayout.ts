@@ -30,6 +30,54 @@ export function getCardTrimMm(orientation: 'landscape' | 'vertical') {
   return orientation === 'vertical' ? CARD_TRIM_VERTICAL_MM : CARD_TRIM_LANDSCAPE_MM;
 }
 
+export function computeActualSizeMmFromPx(
+  widthPx: number,
+  heightPx: number
+): { width: number; height: number } {
+  const safeW = Math.max(1, Number(widthPx) || 1);
+  const safeH = Math.max(1, Number(heightPx) || 1);
+  let widthMm = (safeW / PRINT_DPI) * 25.4;
+  let heightMm = (safeH / PRINT_DPI) * 25.4;
+  const maxDim = Math.max(widthMm, heightMm);
+  if (maxDim > 300) {
+    const scale = 300 / maxDim;
+    widthMm *= scale;
+    heightMm *= scale;
+  } else if (maxDim < 25) {
+    const scale = 25 / maxDim;
+    widthMm *= scale;
+    heightMm *= scale;
+  }
+  return {
+    width: Number(widthMm.toFixed(1)),
+    height: Number(heightMm.toFixed(1)),
+  };
+}
+
+export function resolveEffectiveCardTrimMm(
+  orientation: 'landscape' | 'vertical',
+  sizing?: {
+    sizingMode?: 'default' | 'image_actual';
+    customWidthPx?: number;
+    customHeightPx?: number;
+  } | null
+): { width: number; height: number; isCustom: boolean } {
+  if (
+    sizing?.sizingMode === 'image_actual' &&
+    typeof sizing.customWidthPx === 'number' &&
+    Number.isFinite(sizing.customWidthPx) &&
+    sizing.customWidthPx > 0 &&
+    typeof sizing.customHeightPx === 'number' &&
+    Number.isFinite(sizing.customHeightPx) &&
+    sizing.customHeightPx > 0
+  ) {
+    const mm = computeActualSizeMmFromPx(sizing.customWidthPx, sizing.customHeightPx);
+    return { ...mm, isCustom: true };
+  }
+  const base = getCardTrimMm(orientation);
+  return { width: base.width, height: base.height, isCustom: false };
+}
+
 export function getStudioBaseWidthPx(orientation: 'landscape' | 'vertical'): number {
   return orientation === 'vertical'
     ? CARD_PREVIEW_BASE_WIDTH_PX.vertical

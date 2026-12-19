@@ -364,6 +364,9 @@ export const HomePage: React.FC = () => {
                     <CardCanvasPreview
                       side={selectedTpl.frontSpec}
                       orientation="landscape"
+                      sizingMode={selectedTpl.sizingMode}
+                      customWidthPx={selectedTpl.customWidthPx}
+                      customHeightPx={selectedTpl.customHeightPx}
                       personalInfo={SAMPLE_PERSON}
                     />
                   </div>
@@ -372,6 +375,9 @@ export const HomePage: React.FC = () => {
                     <CardCanvasPreview
                       side={selectedTpl.backSpec}
                       orientation="landscape"
+                      sizingMode={selectedTpl.sizingMode}
+                      customWidthPx={selectedTpl.customWidthPx}
+                      customHeightPx={selectedTpl.customHeightPx}
                       personalInfo={SAMPLE_PERSON}
                     />
                   </div>

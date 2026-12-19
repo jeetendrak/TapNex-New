@@ -286,10 +286,10 @@ export async function compressDataUrlWithinBudget(
   });
 }
 
-export async function compressImageFileToDataUrl(
+export async function readImageFileWithDimensions(
   file: File,
   options: { maxWidth?: number; maxHeight?: number; maxChars?: number; preserveAlpha?: boolean } = {}
-): Promise<string> {
+): Promise<{ dataUrl: string; widthPx: number; heightPx: number }> {
   const maxWidth = options.maxWidth ?? 1082;
   const maxHeight = options.maxHeight ?? 1082;
   const maxChars = options.maxChars ?? 320_000;
@@ -303,7 +303,7 @@ export async function compressImageFileToDataUrl(
   });
 
   if (typeof Image === 'undefined' || typeof document === 'undefined') {
-    return rawDataUrl;
+    return { dataUrl: rawDataUrl, widthPx: 0, heightPx: 0 };
   }
 
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -313,6 +313,9 @@ export async function compressImageFileToDataUrl(
     el.src = rawDataUrl;
   });
 
+  const widthPx = Math.max(0, Math.round(img.naturalWidth || img.width || 0));
+  const heightPx = Math.max(0, Math.round(img.naturalHeight || img.height || 0));
+
   const scale = Math.min(1, maxWidth / Math.max(1, img.width), maxHeight / Math.max(1, img.height));
   const targetW = Math.max(1, Math.round(img.width * scale));
   const targetH = Math.max(1, Math.round(img.height * scale));
@@ -321,7 +324,7 @@ export async function compressImageFileToDataUrl(
   canvas.width = targetW;
   canvas.height = targetH;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return rawDataUrl;
+  if (!ctx) return { dataUrl: rawDataUrl, widthPx, heightPx };
 
   const keepAlpha = preserveAlpha && imageHasTransparentPixels(rawDataUrl, img);
   if (keepAlpha) {
@@ -332,8 +335,20 @@ export async function compressImageFileToDataUrl(
   }
   ctx.drawImage(img, 0, 0, targetW, targetH);
 
-  return encodeCanvasWithinBudget(canvas, {
-    maxChars,
-    preserveAlpha: keepAlpha,
-  });
+  return {
+    dataUrl: encodeCanvasWithinBudget(canvas, {
+      maxChars,
+      preserveAlpha: keepAlpha,
+    }),
+    widthPx,
+    heightPx,
+  };
+}
+
+export async function compressImageFileToDataUrl(
+  file: File,
+  options: { maxWidth?: number; maxHeight?: number; maxChars?: number; preserveAlpha?: boolean } = {}
+): Promise<string> {
+  const result = await readImageFileWithDimensions(file, options);
+  return result.dataUrl;
 }
