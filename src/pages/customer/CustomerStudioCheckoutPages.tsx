@@ -48,6 +48,9 @@ import {
   Palette,
   Star,
   X,
+  ArrowLeft,
+  Users,
+  Pencil,
 } from 'lucide-react';
 import { PortalLayout } from '../../components/PortalLayout';
 import { CardCanvasPreview, type CardCanvasTarget } from '../../components/CardCanvasPreview';
@@ -87,14 +90,17 @@ import {
   createPendingOrder,
   createSupportTicket,
   extractTimestampMs,
+  getAllUsers,
   getCardDesignById,
   getCardTemplates,
   getCustomerOrders,
   getOrderById,
   getQrCodeById,
   getSupportTickets,
+  getUserById,
   getUserDesigns,
   getUserProfiles,
+  recordAuditLog,
   sanitizeSlug,
   saveCardDesign,
   sendAndLogTransactionalEmail,
@@ -145,6 +151,7 @@ import type {
   ProfileType,
   QrCodeRecord,
   SupportTicketRecord,
+  UserRecord,
 } from '../../types';
 
 const SYSTEM_FONTS = [
@@ -201,6 +208,25 @@ export const CustomerCardStudioPage: React.FC = () => {
   const { userRecord } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const isSuperAdmin = userRecord?.role === 'SUPERADMIN';
+  const queryUid = searchParams.get('uid')?.trim() || '';
+  const queryProfileId = searchParams.get('profileId')?.trim() || '';
+  const queryDesignId = searchParams.get('designId')?.trim() || '';
+
+  const [allUsers, setAllUsers] = useState<UserRecord[]>([]);
+  const [managedUser, setManagedUser] = useState<UserRecord | null>(null);
+  const [resolvedTargetUid, setResolvedTargetUid] = useState<string>('');
+  const [editingDesign, setEditingDesign] = useState<CardDesignRecord | null>(null);
+  const [loadingTarget, setLoadingTarget] = useState(false);
+
+  const effectiveOwnerUid =
+    isSuperAdmin && resolvedTargetUid ? resolvedTargetUid : userRecord?.uid || '';
+  const isManagingOtherUser = Boolean(
+    isSuperAdmin && userRecord && effectiveOwnerUid && effectiveOwnerUid !== userRecord.uid
+  );
+  const effectiveOwnerUser: UserRecord | null = isManagingOtherUser ? managedUser : userRecord;
 
   const [templates, setTemplates] = useState<CardTemplateRecord[]>(DEFAULT_CARD_TEMPLATES);
   const [templateProfileFilter, setTemplateProfileFilter] = useState<'recommended' | 'all' | ProfileType>('recommended');
@@ -269,15 +295,18 @@ export const CustomerCardStudioPage: React.FC = () => {
     activeList: CardTemplateRecord[],
     userDesigns: CardDesignRecord[],
     uid: string,
-    usr = userRecord
+    usr: UserRecord | null = effectiveOwnerUser,
+    explicitDesign?: CardDesignRecord | null
   ) => {
     const effInfo = buildEffectiveProfileInfo(prof, usr);
-    const localDraft = prof ? getActiveStudioDraft(uid, prof.profileId) : null;
-    const matchingSaved = prof
-      ? userDesigns.find((d) => d.profileId === prof.profileId)
-      : !localDraft
-        ? userDesigns[0]
-        : undefined;
+    const localDraft = prof && !explicitDesign ? getActiveStudioDraft(uid, prof.profileId) : null;
+    const matchingSaved =
+      explicitDesign ||
+      (prof
+        ? userDesigns.find((d) => d.profileId === prof.profileId)
+        : !localDraft
+          ? userDesigns[0]
+          : undefined);
     const savedMs = matchingSaved
       ? extractTimestampMs(matchingSaved.updatedAt) || extractTimestampMs(matchingSaved.createdAt)
       : 0;
@@ -289,7 +318,27 @@ export const CustomerCardStudioPage: React.FC = () => {
     const validLocalDraft = localDraft && !isRetiredTemplate(localDraft.templateId) ? localDraft : null;
     const validSaved = matchingSaved && !isRetiredTemplate(matchingSaved.templateId) ? matchingSaved : undefined;
 
-    if (validLocalDraft && (!validSaved || validLocalDraft.updatedMs >= savedMs)) {
+    if (explicitDesign && validSaved) {
+      const matchedTpl =
+        activeList.find((t) => t.templateId === validSaved.templateId) ||
+        (validSaved.templateId === BLANK_CARD_TEMPLATE.templateId ? BLANK_CARD_TEMPLATE : defaultFallback);
+      setSelectedTpl(matchedTpl);
+      const inferredTech: CardTechnologyType =
+        validSaved.cardTechnology || (validSaved.frontDesign.showNfcIcon ? 'qr_smart' : 'qr_only');
+      setCardTechnology(inferredTech);
+      setOrientation(validSaved.cardOrientation || 'landscape');
+      const hydratedFrontRaw = refreshUneditedSideWithProfileInfo(validSaved.frontDesign, effInfo);
+      const hydratedFront =
+        matchedTpl.frontSpec.mediaClipCircle && !hydratedFrontRaw.mediaClipCircle
+          ? { ...hydratedFrontRaw, mediaClipCircle: matchedTpl.frontSpec.mediaClipCircle }
+          : hydratedFrontRaw;
+      const hydratedBack = refreshUneditedSideWithProfileInfo(validSaved.backDesign, effInfo);
+      setFrontDesign(hydratedFront);
+      setBackDesign(hydratedBack);
+      setEditingDesign(validSaved);
+      setMode('custom');
+      setSelectedTarget(hydratedFront.elements[0] ? { kind: 'text', id: hydratedFront.elements[0].id } : null);
+    } else if (validLocalDraft && (!validSaved || validLocalDraft.updatedMs >= savedMs)) {
       const matchedTpl =
         activeList.find((t) => t.templateId === validLocalDraft.templateId) ||
         (validLocalDraft.templateId === BLANK_CARD_TEMPLATE.templateId ? BLANK_CARD_TEMPLATE : defaultFallback);
@@ -306,6 +355,7 @@ export const CustomerCardStudioPage: React.FC = () => {
       const hydratedBack = refreshUneditedSideWithProfileInfo(validLocalDraft.backDesign, effInfo);
       setFrontDesign(hydratedFront);
       setBackDesign(hydratedBack);
+      setEditingDesign(validSaved || null);
       setMode('custom');
       setSelectedTarget(hydratedFront.elements[0] ? { kind: 'text', id: hydratedFront.elements[0].id } : null);
     } else if (validSaved) {
@@ -325,6 +375,7 @@ export const CustomerCardStudioPage: React.FC = () => {
       const hydratedBack = refreshUneditedSideWithProfileInfo(validSaved.backDesign, effInfo);
       setFrontDesign(hydratedFront);
       setBackDesign(hydratedBack);
+      setEditingDesign(validSaved);
       setMode('custom');
       setSelectedTarget(hydratedFront.elements[0] ? { kind: 'text', id: hydratedFront.elements[0].id } : null);
     } else {
@@ -347,6 +398,7 @@ export const CustomerCardStudioPage: React.FC = () => {
       };
       setFrontDesign(initialFront);
       setBackDesign(initialBack);
+      setEditingDesign(null);
       setSelectedTarget(null);
     }
     elementHistoryRef.current = {};
@@ -356,30 +408,97 @@ export const CustomerCardStudioPage: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!isSuperAdmin) return;
+    getAllUsers()
+      .then((list) => {
+        setAllUsers(list);
+      })
+      .catch(() => {
+        // Non-fatal if user directory fails to load
+      });
+  }, [isSuperAdmin]);
+
+  useEffect(() => {
     if (!userRecord) return;
+    let cancelled = false;
     studioReadyRef.current = false;
-    Promise.all([getCardTemplates(), getUserProfiles(userRecord.uid), getUserDesigns(userRecord.uid)]).then(
-      ([tpls, profs, userDesigns]) => {
-        const activeList = tpls;
-        setTemplates(activeList);
-        const preferredProfileId = localStorage.getItem(`tapnex_active_profile_${userRecord.uid}`);
-        const firstProf = profs.find((p) => p.profileId === preferredProfileId) || profs[0] || null;
+    setLoadingTarget(true);
+
+    const loadStudioTarget = async () => {
+      try {
+        let targetUid = userRecord.uid;
+        let explicitDesign: CardDesignRecord | null = null;
+        let preferredProfileId = '';
+
+        if (isSuperAdmin) {
+          if (queryDesignId) {
+            explicitDesign = await getCardDesignById(queryDesignId);
+          }
+          if (queryUid) {
+            targetUid = queryUid;
+          } else if (explicitDesign?.uid) {
+            targetUid = explicitDesign.uid;
+          }
+          preferredProfileId = queryProfileId || explicitDesign?.profileId || '';
+        }
+
+        const isOther = isSuperAdmin && targetUid !== userRecord.uid;
+        const [tpls, profs, userDesigns, targetOwner] = await Promise.all([
+          getCardTemplates(),
+          getUserProfiles(targetUid),
+          getUserDesigns(targetUid),
+          isOther ? getUserById(targetUid) : Promise.resolve(userRecord),
+        ]);
+
+        if (cancelled) return;
+
+        setResolvedTargetUid(targetUid);
+        setManagedUser(isOther ? targetOwner : null);
+        setTemplates(tpls);
+
+        const storedPreferred = !preferredProfileId && !isOther
+          ? localStorage.getItem(`tapnex_active_profile_${userRecord.uid}`) || ''
+          : '';
+        const lookupId = preferredProfileId || storedPreferred;
+        const firstProf = profs.find((p) => p.profileId === lookupId) || profs[0] || null;
         setProfiles(profs);
         setSelectedProfile(firstProf);
         setSavedDesigns(userDesigns);
 
-        hydrateDesignForProfile(firstProf, activeList, userDesigns, userRecord.uid, userRecord);
+        const matchedExplicit =
+          explicitDesign && explicitDesign.uid === targetUid
+            ? explicitDesign
+            : queryDesignId
+              ? userDesigns.find((d) => d.designId === queryDesignId) || null
+              : null;
+
+        hydrateDesignForProfile(
+          firstProf,
+          tpls,
+          userDesigns,
+          targetUid,
+          isOther ? targetOwner : userRecord,
+          matchedExplicit
+        );
+        setApprovalChecked(Boolean(matchedExplicit?.approved));
         setTimeout(() => {
-          studioReadyRef.current = true;
+          if (!cancelled) studioReadyRef.current = true;
         }, 0);
+      } finally {
+        if (!cancelled) setLoadingTarget(false);
       }
-    );
-  }, [userRecord]);
+    };
+
+    void loadStudioTarget();
+    return () => {
+      cancelled = true;
+    };
+  }, [userRecord, isSuperAdmin, queryUid, queryProfileId, queryDesignId]);
 
   // Persist current Studio design (whether template-selected or customized) so Preview matches Studio identically
   useEffect(() => {
-    if (!studioReadyRef.current || !userRecord || !selectedProfile) return;
-    saveActiveStudioDraft(userRecord.uid, selectedProfile.profileId, {
+    if (!studioReadyRef.current || !effectiveOwnerUid || !selectedProfile || isManagingOtherUser) return;
+    saveActiveStudioDraft(effectiveOwnerUid, selectedProfile.profileId, {
       templateId: selectedTpl.templateId,
       templateName: selectedTpl.name,
       cardTechnology,
@@ -387,7 +506,7 @@ export const CustomerCardStudioPage: React.FC = () => {
       frontDesign,
       backDesign,
     });
-  }, [userRecord, selectedProfile, selectedTpl, cardTechnology, orientation, frontDesign, backDesign]);
+  }, [effectiveOwnerUid, isManagingOtherUser, selectedProfile, selectedTpl, cardTechnology, orientation, frontDesign, backDesign]);
 
   // Automatically fetch user photo when profile switcher changes (unless custom uploaded or avatar hidden)
   useEffect(() => {
@@ -426,7 +545,7 @@ export const CustomerCardStudioPage: React.FC = () => {
     BLANK_CARD_TEMPLATE,
   ];
 
-  const effectiveProfileInfo = buildEffectiveProfileInfo(selectedProfile, userRecord);
+  const effectiveProfileInfo = buildEffectiveProfileInfo(selectedProfile, effectiveOwnerUser);
   const recommendedTemplateForProfile = selectDefaultTemplateForProfile(selectedProfile, templates);
   const studioPricing = resolveCardPricing(selectedTpl, cardTechnology);
 
@@ -1419,13 +1538,13 @@ export const CustomerCardStudioPage: React.FC = () => {
   };
 
   const handleSaveDraft = async () => {
-    if (!userRecord || !selectedProfile) return;
+    if (!userRecord || !effectiveOwnerUid || !selectedProfile) return;
     setSaving(true);
     try {
-      const designId = `des_${userRecord.uid.slice(0, 8)}_${Date.now()}`;
+      const designId = `des_${effectiveOwnerUid.slice(0, 8)}_${Date.now()}`;
       const record: CardDesignRecord = {
         designId,
-        uid: userRecord.uid,
+        uid: effectiveOwnerUid,
         profileId: selectedProfile.profileId,
         templateId: selectedTpl.templateId,
         cardTechnology: selectedTpl.pricingMode === 'fixed_pack' ? 'qr_only' : cardTechnology,
@@ -1446,10 +1565,28 @@ export const CustomerCardStudioPage: React.FC = () => {
         frontDesign: prepared.frontDesign,
         backDesign: prepared.backDesign,
       };
+      if (isManagingOtherUser) {
+        await recordAuditLog({
+          actorUid: userRecord.uid,
+          actorEmail: userRecord.email,
+          actorRole: userRecord.role,
+          action: 'SUPERADMIN_EDIT_USER_CARD',
+          targetCollection: 'cardDesigns',
+          targetId: designId,
+          details: `Created new draft card design for user ${effectiveOwnerUser?.email || effectiveOwnerUid} (/p/${selectedProfile.slug}).`,
+        });
+      }
       setFrontDesign(prepared.frontDesign);
       setBackDesign(prepared.backDesign);
+      setEditingDesign(savedRecord);
       setSavedDesigns((prev) => [savedRecord, ...prev]);
-      notify('Custom design saved', 'You can preview or resume this customized design anytime.', 'success');
+      notify(
+        isManagingOtherUser ? 'New draft saved for user' : 'Custom design saved',
+        isManagingOtherUser
+          ? `Saved draft for ${effectiveOwnerUser?.displayName || effectiveOwnerUser?.email || effectiveOwnerUid}.`
+          : 'You can preview or resume this customized design anytime.',
+        'success'
+      );
     } catch (err) {
       notify('Save failed', formatFirestoreErrorMessage(err, 'Unable to save card design.'), 'error');
     } finally {
@@ -1457,8 +1594,86 @@ export const CustomerCardStudioPage: React.FC = () => {
     }
   };
 
+  const handleSaveManagedDesign = async (approveOverride?: boolean) => {
+    if (!userRecord || !effectiveOwnerUid || !selectedProfile) return;
+    setSaving(true);
+    try {
+      const updatingExisting = Boolean(editingDesign && editingDesign.uid === effectiveOwnerUid);
+      const targetDesignId = updatingExisting
+        ? editingDesign!.designId
+        : `des_${effectiveOwnerUid.slice(0, 8)}_${Date.now()}`;
+      const nextApproved =
+        approveOverride !== undefined
+          ? approveOverride
+          : updatingExisting
+            ? editingDesign!.approved
+            : approvalChecked;
+      const nextVersion = updatingExisting ? (Number(editingDesign!.version) || 1) + 1 : 1;
+
+      const record: Omit<CardDesignRecord, 'createdAt' | 'updatedAt'> = {
+        designId: targetDesignId,
+        uid: effectiveOwnerUid,
+        profileId: updatingExisting ? editingDesign!.profileId : selectedProfile.profileId,
+        ...(updatingExisting && editingDesign?.orderId ? { orderId: editingDesign.orderId } : {}),
+        templateId: selectedTpl.templateId,
+        cardTechnology: selectedTpl.pricingMode === 'fixed_pack' ? 'qr_only' : cardTechnology,
+        frontDesign,
+        backDesign,
+        cardOrientation: orientation,
+        dimensions: orientation === 'vertical' ? '54x85.6mm' : '85.6x54mm',
+        bleed: '3mm',
+        approved: nextApproved,
+        locked: updatingExisting ? Boolean(editingDesign!.locked) : false,
+        approvedAt: nextApproved ? editingDesign?.approvedAt || new Date().toISOString() : '',
+        version: nextVersion,
+      };
+
+      const prepared = await saveCardDesign(record, { isExisting: updatingExisting });
+      const updatedRecord: CardDesignRecord = {
+        ...record,
+        frontDesign: prepared.frontDesign,
+        backDesign: prepared.backDesign,
+        createdAt: editingDesign?.createdAt || '',
+        updatedAt: new Date().toISOString(),
+      };
+
+      await recordAuditLog({
+        actorUid: userRecord.uid,
+        actorEmail: userRecord.email,
+        actorRole: userRecord.role,
+        action: 'SUPERADMIN_EDIT_USER_CARD',
+        targetCollection: 'cardDesigns',
+        targetId: targetDesignId,
+        details: `${updatingExisting ? 'Updated' : 'Created'} card design v${nextVersion} (approved=${String(nextApproved)}) for user ${effectiveOwnerUser?.email || effectiveOwnerUid} (/p/${selectedProfile.slug}).`,
+      });
+
+      setFrontDesign(prepared.frontDesign);
+      setBackDesign(prepared.backDesign);
+      setEditingDesign(updatedRecord);
+      setApprovalChecked(nextApproved);
+      setSavedDesigns((prev) =>
+        updatingExisting
+          ? prev.map((d) => (d.designId === targetDesignId ? updatedRecord : d))
+          : [updatedRecord, ...prev]
+      );
+      notify(
+        updatingExisting ? 'User card updated' : 'User card created',
+        `Saved v${nextVersion} (${nextApproved ? 'Approved' : 'Draft'}) for ${effectiveOwnerUser?.displayName || effectiveOwnerUser?.email || effectiveOwnerUid}.`,
+        'success'
+      );
+    } catch (err) {
+      notify('Save failed', formatFirestoreErrorMessage(err, 'Unable to save user card design.'), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleApproveAndCheckout = async () => {
     if (!userRecord || !selectedProfile) return;
+    if (isManagingOtherUser) {
+      await handleSaveManagedDesign(true);
+      return;
+    }
     if (!approvalChecked) {
       notify('Approval required', 'Please confirm the design approval checkbox first.', 'error');
       return;
@@ -1492,6 +1707,15 @@ export const CustomerCardStudioPage: React.FC = () => {
     }
   };
 
+  const handleSwitchManagedUser = (nextUid: string) => {
+    if (!userRecord) return;
+    if (!nextUid || nextUid === userRecord.uid) {
+      setSearchParams({});
+    } else {
+      setSearchParams({ uid: nextUid });
+    }
+  };
+
   const activeProfileTypeLabel =
     PROFILE_TYPE_OPTIONS.find((o) => o.id === activeStudioProfileType)?.label || 'Adult';
   const activeContactSummary =
@@ -1502,8 +1726,79 @@ export const CustomerCardStudioPage: React.FC = () => {
     '';
 
   return (
-    <PortalLayout portal="customer" title="Business Card Design Studio">
+    <PortalLayout
+      portal={isManagingOtherUser ? 'superadmin' : 'customer'}
+      title={isManagingOtherUser ? 'Edit User Card Design' : 'Business Card Design Studio'}
+    >
       <div className="space-y-5">
+        {isSuperAdmin && (
+          <div className="bg-[#FAF8FF] border border-[#7C3AED]/30 rounded-2xl p-3.5 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+              <div className="p-2 rounded-lg bg-[#7C3AED] text-white shrink-0">
+                <Users className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold text-[#18142C]">
+                    {isManagingOtherUser
+                      ? `SuperAdmin Editing Card for ${effectiveOwnerUser?.displayName || effectiveOwnerUser?.email || effectiveOwnerUid}`
+                      : 'SuperAdmin Studio — Edit Any User’s Card'}
+                  </span>
+                  {isManagingOtherUser && editingDesign && (
+                    <span className="px-2 py-0.5 rounded bg-white border border-[#DDD6FE] text-[10.5px] font-mono font-semibold text-[#6D28D9]">
+                      v{editingDesign.version || 1} · {editingDesign.approved ? 'Approved' : 'Draft'}
+                      {editingDesign.locked ? ' · Locked Order' : ''}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  {isManagingOtherUser
+                    ? `Changes save directly to ${effectiveOwnerUser?.email || 'this user'}’s card record without starting a checkout order.`
+                    : 'Choose any user account below to inspect and edit their card design just like a normal user.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <select
+                aria-label="Switch user card to edit"
+                value={effectiveOwnerUid}
+                onChange={(e) => handleSwitchManagedUser(e.target.value)}
+                disabled={loadingTarget}
+                className="px-3 py-1.5 border border-[#7C3AED]/30 rounded-lg bg-white text-xs font-semibold text-[#18142C] min-w-[210px] max-w-[300px]"
+              >
+                <option value={userRecord?.uid || ''}>
+                  My Own Cards ({userRecord?.email || 'SuperAdmin'})
+                </option>
+                {allUsers
+                  .filter((u) => u.uid !== userRecord?.uid)
+                  .map((u) => (
+                    <option key={u.uid} value={u.uid}>
+                      {u.displayName ? `${u.displayName} (${u.email})` : u.email}
+                    </option>
+                  ))}
+              </select>
+              {isManagingOtherUser && (
+                <>
+                  <Link
+                    to="/admin/approved-designs"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>Approved Designs</span>
+                  </Link>
+                  <Link
+                    to={`/admin/users/${effectiveOwnerUid}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                  >
+                    <span>User Details</span>
+                  </Link>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Active User Profile Bar & Switcher */}
         <div className="bg-white border border-[#E9E4F5] rounded-2xl p-4 sm:px-5 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
           <div className="flex items-center gap-3.5 min-w-0">
@@ -1515,7 +1810,7 @@ export const CustomerCardStudioPage: React.FC = () => {
               />
             ) : (
               <div className="w-11 h-11 rounded-full bg-[#18142C] text-white flex items-center justify-center font-display text-sm font-bold shrink-0">
-                {(effectiveProfileInfo.fullName || selectedProfile?.profileLabel || userRecord?.displayName || 'U')[0].toUpperCase()}
+                {(effectiveProfileInfo.fullName || selectedProfile?.profileLabel || effectiveOwnerUser?.displayName || 'U')[0].toUpperCase()}
               </div>
             )}
             <div className="min-w-0">
@@ -1523,7 +1818,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                 <span className="text-[11px] font-semibold text-slate-500">User Profile</span>
                 <span className="text-slate-300" aria-hidden="true">·</span>
                 <span className="font-display text-sm font-bold text-[#18142C] truncate">
-                  {effectiveProfileInfo.fullName || selectedProfile?.profileLabel || userRecord?.displayName || 'No Profile Yet'}
+                  {effectiveProfileInfo.fullName || selectedProfile?.profileLabel || effectiveOwnerUser?.displayName || 'No Profile Yet'}
                 </span>
               </div>
               {selectedProfile ? (
@@ -1542,7 +1837,9 @@ export const CustomerCardStudioPage: React.FC = () => {
                 </div>
               ) : (
                 <div className="mt-0.5 text-xs text-slate-500">
-                  Create a digital profile to populate your card and public link automatically.
+                  {isManagingOtherUser
+                    ? 'This user has not created a digital profile yet. You can ask them to create one before editing their card.'
+                    : 'Create a digital profile to populate your card and public link automatically.'}
                 </div>
               )}
             </div>
@@ -1555,7 +1852,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                   htmlFor="studio-user-profile-select"
                   className="text-xs font-semibold text-slate-600 whitespace-nowrap"
                 >
-                  Select User{profiles.length > 1 ? ` (${profiles.length})` : ''}:
+                  Select Profile{profiles.length > 1 ? ` (${profiles.length})` : ''}:
                 </label>
                 <select
                   id="studio-user-profile-select"
@@ -1563,10 +1860,18 @@ export const CustomerCardStudioPage: React.FC = () => {
                   onChange={(e) => {
                     const nextProf = profiles.find((p) => p.profileId === e.target.value) || null;
                     setSelectedProfile(nextProf);
-                    if (userRecord && nextProf) {
-                      localStorage.setItem(`tapnex_active_profile_${userRecord.uid}`, nextProf.profileId);
+                    if (effectiveOwnerUid && nextProf) {
+                      if (!isManagingOtherUser && userRecord) {
+                        localStorage.setItem(`tapnex_active_profile_${userRecord.uid}`, nextProf.profileId);
+                      }
                       studioReadyRef.current = false;
-                      hydrateDesignForProfile(nextProf, templates, savedDesigns, userRecord.uid, userRecord);
+                      hydrateDesignForProfile(
+                        nextProf,
+                        templates,
+                        savedDesigns,
+                        effectiveOwnerUid,
+                        effectiveOwnerUser
+                      );
                       setTimeout(() => {
                         studioReadyRef.current = true;
                       }, 0);
@@ -1587,20 +1892,33 @@ export const CustomerCardStudioPage: React.FC = () => {
                   })}
                 </select>
               </div>
-            ) : (
+            ) : !isManagingOtherUser ? (
               <Link
                 to="/dashboard/profile"
                 className="px-3.5 py-2 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold whitespace-nowrap"
               >
                 Create User Profile
               </Link>
+            ) : null}
+            {isManagingOtherUser ? (
+              selectedProfile && (
+                <a
+                  href={`/p/${selectedProfile.slug}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-[#FAF9FE] text-xs font-semibold text-slate-700 whitespace-nowrap"
+                >
+                  View Public Profile
+                </a>
+              )
+            ) : (
+              <Link
+                to="/dashboard/profile"
+                className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-[#FAF9FE] text-xs font-semibold text-slate-700 whitespace-nowrap"
+              >
+                Edit Profile
+              </Link>
             )}
-            <Link
-              to="/dashboard/profile"
-              className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-[#FAF9FE] text-xs font-semibold text-slate-700 whitespace-nowrap"
-            >
-              Edit Profile
-            </Link>
           </div>
         </div>
 
@@ -4219,36 +4537,83 @@ export const CustomerCardStudioPage: React.FC = () => {
                 </div>
               )}
 
-              <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={approvalChecked}
-                  onChange={(e) => setApprovalChecked(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 accent-[#7C3AED]"
-                />
-                <span>
-                  I approve this design and confirm that all details are correct.
-                </span>
-              </label>
+              {isManagingOtherUser ? (
+                <div className="space-y-2.5">
+                  <div className="rounded-lg bg-[#FAF8FF] border border-[#DDD6FE] px-3 py-2 text-[11px] text-slate-700">
+                    {editingDesign ? (
+                      <>
+                        Updating saved design <code className="font-mono font-semibold">{editingDesign.designId}</code> (v{editingDesign.version || 1} · {editingDesign.approved ? 'Approved' : 'Draft'}). Saving updates the user&rsquo;s card directly without placing a checkout order.
+                      </>
+                    ) : (
+                      <>
+                        Creating a new card design for <strong>{effectiveOwnerUser?.displayName || effectiveOwnerUser?.email || effectiveOwnerUid}</strong>.
+                      </>
+                    )}
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewModalOpen(true)}
+                      className="sm:w-1/4 py-3 rounded-xl border border-slate-300 bg-white hover:bg-[#FAF9FE] text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>Preview</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving || !selectedProfile}
+                      onClick={() => void handleSaveManagedDesign(editingDesign ? editingDesign.approved : false)}
+                      className="flex-1 py-3 rounded-xl bg-[#18142C] hover:bg-[#2A2048] text-white text-xs sm:text-sm font-semibold disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>{saving ? 'Saving User Card...' : 'Save Changes to User Card'}</span>
+                    </button>
+                    {(!editingDesign || !editingDesign.approved) && (
+                      <button
+                        type="button"
+                        disabled={saving || !selectedProfile}
+                        onClick={() => void handleSaveManagedDesign(true)}
+                        className="py-3 px-4 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        Save &amp; Mark Approved
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={approvalChecked}
+                      onChange={(e) => setApprovalChecked(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-[#7C3AED]"
+                    />
+                    <span>
+                      I approve this design and confirm that all details are correct.
+                    </span>
+                  </label>
 
-              <div className="flex flex-col sm:flex-row gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setPreviewModalOpen(true)}
-                  className="sm:w-1/3 py-3 rounded-xl border border-slate-300 bg-white hover:bg-[#FAF9FE] text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-                >
-                  <Eye className="h-3.5 w-3.5" />
-                  <span>Preview</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={saving || !approvalChecked}
-                  onClick={handleApproveAndCheckout}
-                  className="flex-1 py-3 rounded-xl bg-[#18142C] hover:bg-[#2A2048] text-white text-sm font-semibold disabled:opacity-50 transition-colors"
-                >
-                  {saving ? 'Locking Approved Version...' : `Approve & Checkout · ₹${studioPricing.unitPriceInr}`}
-                </button>
-              </div>
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewModalOpen(true)}
+                      className="sm:w-1/3 py-3 rounded-xl border border-slate-300 bg-white hover:bg-[#FAF9FE] text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>Preview</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving || !approvalChecked}
+                      onClick={handleApproveAndCheckout}
+                      className="flex-1 py-3 rounded-xl bg-[#18142C] hover:bg-[#2A2048] text-white text-sm font-semibold disabled:opacity-50 transition-colors"
+                    >
+                      {saving ? 'Locking Approved Version...' : `Approve & Checkout · ₹${studioPricing.unitPriceInr}`}
+                    </button>
+                  </div>
+                </>
+              )}
 
               {savedDesigns.length > 0 && (
                 <div className="pt-3 border-t border-[#F0ECF9]">
@@ -4256,7 +4621,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                     Saved Customized Designs ({savedDesigns.length})
                   </label>
                   <select
-                    value=""
+                    value={editingDesign?.designId || ''}
                     onChange={(e) => {
                       const found = savedDesigns.find((d) => d.designId === e.target.value);
                       if (!found) return;
@@ -4268,6 +4633,7 @@ export const CustomerCardStudioPage: React.FC = () => {
                       setOrientation(found.cardOrientation || 'landscape');
                       setFrontDesign(refreshUneditedSideWithProfileInfo(found.frontDesign, effectiveProfileInfo));
                       setBackDesign(refreshUneditedSideWithProfileInfo(found.backDesign, effectiveProfileInfo));
+                      setEditingDesign(found);
                       setMode('custom');
                       clearAllElementHistory();
                       notify('Loaded saved design', `Restored ${found.approved ? 'approved' : 'draft'} layout.`, 'info');

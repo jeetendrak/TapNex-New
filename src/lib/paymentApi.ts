@@ -125,7 +125,7 @@ export class GatewayFunctionUnavailableError extends Error {
   constructor(functionName: string, message?: string) {
     super(
       message ||
-        `Cloud Function "${functionName}" is not deployed yet on Firebase. Run "firebase deploy --only functions" to enable portal credential saving and live connection tests.`
+        `Cloud Function "${functionName}" is not deployed yet on Firebase project "gen-lang-client-0847571180". Run "firebase deploy --only functions" (after enabling Blaze plan and installing functions dependencies) to enable portal credential saving and live connection tests.`
     );
     this.name = 'GatewayFunctionUnavailableError';
     this.functionName = functionName;

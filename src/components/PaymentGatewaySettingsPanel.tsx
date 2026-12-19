@@ -558,25 +558,46 @@ export const PaymentGatewaySettingsPanel: React.FC = () => {
         </div>
 
         {backendState === 'undeployed' && (
-          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
-            <div className="flex items-start gap-2.5">
-              <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <div className="font-bold">Cloud Functions deployment required for Save Keys &amp; Test Connection</div>
-                <div className="leading-relaxed text-amber-900">
-                  Gateway toggles (Enabled / Disabled / Environment) save directly to Firestore, while storing App IDs &amp; Secret Keys and running live API tests requires deploying your updated Firebase Cloud Functions (<code className="px-1 py-0.5 rounded bg-amber-100 font-mono text-[11px]">firebase deploy --only functions</code>).
+          <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-3 text-xs text-amber-950">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-bold">Cloud Functions deployment required for Save Keys &amp; Test Connection</div>
+                  <div className="leading-relaxed text-amber-900">
+                    Gateway toggles (Enabled / Disabled / Environment) still save directly to Firestore. Storing App IDs &amp; Secret Keys and running live connection tests requires deploying the updated Firebase Cloud Functions to project <code className="px-1 py-0.5 rounded bg-amber-100 font-mono text-[11px]">gen-lang-client-0847571180</code>.
+                  </div>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => void loadCredentialStatus()}
+                disabled={loadingCreds}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-950 text-xs font-semibold shrink-0 whitespace-nowrap"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingCreds ? 'animate-spin' : ''}`} />
+                <span>{loadingCreds ? 'Checking...' : 'Check Status'}</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => void loadCredentialStatus()}
-              disabled={loadingCreds}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-950 text-xs font-semibold shrink-0 whitespace-nowrap"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingCreds ? 'animate-spin' : ''}`} />
-              <span>{loadingCreds ? 'Checking...' : 'Check Status'}</span>
-            </button>
+            <div className="rounded-lg bg-white/90 border border-amber-200/90 p-3 space-y-2 text-[11px] text-amber-950">
+              <div className="font-semibold">One-time setup checklist:</div>
+              <ol className="list-decimal list-inside space-y-1 text-amber-900 leading-relaxed">
+                <li>Confirm Firebase project <code className="font-mono">gen-lang-client-0847571180</code> is on the <strong>Blaze (pay-as-you-go)</strong> plan.</li>
+                <li>
+                  Run in your local project terminal:{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-amber-100 font-mono text-[10.5px]">
+                    cd functions &amp;&amp; npm install &amp;&amp; cd .. &amp;&amp; firebase login &amp;&amp; firebase use gen-lang-client-0847571180 &amp;&amp; firebase deploy --only functions
+                  </code>
+                </li>
+                <li>
+                  When prompted by Firebase CLI, provide or create the required Firebase Secret Manager entries for Razorpay, Cashfree (Sandbox &amp; Live), and Resend email delivery.
+                </li>
+                <li>
+                  Set your webhook URLs in Cashfree / Razorpay dashboards: <code className="font-mono text-[10.5px]">https://us-central1-gen-lang-client-0847571180.cloudfunctions.net/cashfreeWebhook</code> and <code className="font-mono text-[10.5px]">razorpayWebhook</code>.
+                </li>
+                <li>Click <strong>Check Status</strong> above, then test and save your keys.</li>
+              </ol>
+            </div>
           </div>
         )}
 

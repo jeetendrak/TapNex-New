@@ -217,7 +217,8 @@ const AdminProfileInspectorModal: React.FC<{
   onToggleApproval: (profile: ProfileRecord) => Promise<void>;
   onToggleActive: (profile: ProfileRecord) => Promise<void>;
   onMarkPaymentCompleted: (profile: ProfileRecord, completed: boolean) => Promise<void>;
-}> = ({ profile, owner, paid, onClose, onToggleApproval, onToggleActive, onMarkPaymentCompleted }) => {
+  editCardTo?: string;
+}> = ({ profile, owner, paid, onClose, onToggleApproval, onToggleActive, onMarkPaymentCompleted, editCardTo }) => {
   const [busy, setBusy] = useState(false);
   const info = profile.personalInformation || ({} as PersonalInformation);
   const vis = profile.visibilitySettings;
@@ -382,6 +383,16 @@ const AdminProfileInspectorModal: React.FC<{
                 <ExternalLink className="h-3.5 w-3.5" />
                 <span>Open Public Profile</span>
               </a>
+              {editCardTo && (
+                <Link
+                  to={editCardTo}
+                  onClick={onClose}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#7C3AED]/40 bg-[#F3EEFF] hover:bg-[#EAE3FF] text-[#6D28D9] text-xs font-semibold rounded-lg"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Edit Card in Studio</span>
+                </Link>
+              )}
               <button
                 type="button"
                 disabled={busy}
@@ -1068,6 +1079,15 @@ export const AdminUserDetailPage: React.FC = () => {
                           <Eye className="h-3.5 w-3.5" />
                           <span>Inspect Profile</span>
                         </button>
+                        {userRecord?.role === 'SUPERADMIN' && (
+                          <Link
+                            to={`/dashboard/card-design?uid=${p.uid}&profileId=${p.profileId}`}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 border border-[#7C3AED]/40 bg-white text-[#6D28D9] rounded-lg text-xs font-semibold hover:bg-[#F3EEFF]"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Edit Card</span>
+                          </Link>
+                        )}
                         {!p.paymentConfirmed && (
                           <button
                             type="button"
@@ -1150,6 +1170,11 @@ export const AdminUserDetailPage: React.FC = () => {
           onToggleApproval={handleToggleApproval}
           onToggleActive={handleTogglePublic}
           onMarkPaymentCompleted={handleMarkPaymentCompleted}
+          editCardTo={
+            userRecord?.role === 'SUPERADMIN'
+              ? `/dashboard/card-design?uid=${inspectedProfile.uid}&profileId=${inspectedProfile.profileId}`
+              : undefined
+          }
         />
       )}
     </PortalLayout>
@@ -2463,8 +2488,19 @@ export const AdminOrderDetailPage: React.FC = () => {
 
             {design && (
               <div className="pt-4 border-t border-[#F0ECF9] space-y-3">
-                <div className="text-xs font-semibold text-[#18142C]">
-                  Card Artwork Proof ({design.dimensions} · {design.cardOrientation})
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-[#18142C]">
+                    Card Artwork Proof ({design.dimensions} · {design.cardOrientation})
+                  </div>
+                  {userRecord?.role === 'SUPERADMIN' && (
+                    <Link
+                      to={`/dashboard/card-design?uid=${design.uid}&profileId=${design.profileId}&designId=${design.designId}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#7C3AED]/40 bg-[#F3EEFF] hover:bg-[#EAE3FF] text-[#6D28D9] rounded-lg text-xs font-semibold"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>Edit Card Design</span>
+                    </Link>
+                  )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
@@ -3855,6 +3891,15 @@ export const AdminProfilesPage: React.FC = () => {
                           <Eye className="h-3.5 w-3.5" />
                           <span>Inspect Profile</span>
                         </button>
+                        {userRecord?.role === 'SUPERADMIN' && (
+                          <Link
+                            to={`/dashboard/card-design?uid=${p.uid}&profileId=${p.profileId}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#7C3AED]/40 bg-white text-[#6D28D9] rounded-lg text-xs font-semibold hover:bg-[#F3EEFF]"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Edit Card</span>
+                          </Link>
+                        )}
                         {!p.paymentConfirmed && (
                           <button
                             type="button"
@@ -3930,6 +3975,11 @@ export const AdminProfilesPage: React.FC = () => {
           onToggleApproval={handleToggleApproval}
           onToggleActive={handleToggleActive}
           onMarkPaymentCompleted={handleMarkPaymentCompleted}
+          editCardTo={
+            userRecord?.role === 'SUPERADMIN'
+              ? `/dashboard/card-design?uid=${inspectedProfile.uid}&profileId=${inspectedProfile.profileId}`
+              : undefined
+          }
         />
       )}
     </PortalLayout>
@@ -4340,6 +4390,16 @@ export const AdminApprovedDesignsPage: React.FC = () => {
                       >
                         {linkedOrder ? `Payment: ${linkedOrder.paymentStatus}` : 'Unpaid (Design Saved)'}
                       </span>
+
+                      {userRecord?.role === 'SUPERADMIN' && (
+                        <Link
+                          to={`/dashboard/card-design?uid=${d.uid}&profileId=${d.profileId}&designId=${d.designId}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#7C3AED]/40 bg-[#F3EEFF] hover:bg-[#EAE3FF] text-[#6D28D9] rounded-lg text-xs font-semibold transition-colors"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Edit Card</span>
+                        </Link>
+                      )}
 
                       <button
                         type="button"

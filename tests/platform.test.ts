@@ -1965,6 +1965,47 @@ describe('Smart Safety Tags Shop, Multi-Profile Types, Auto-Slugs & Family Reuse
     expect(profilePagesSrc).toContain('Show Complete Aadhaar Number');
     expect(profilePagesSrc).toContain('Show Complete PAN Number');
   });
+
+  it('allows SuperAdmin to edit other users cards with audit logging and shows gateway deployment checklist', () => {
+    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const studioSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/customer/CustomerStudioCheckoutPages.tsx'),
+      'utf8'
+    );
+    const adminSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/admin/AdminPortalPages.tsx'),
+      'utf8'
+    );
+    const gatewayPanelSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/PaymentGatewaySettingsPanel.tsx'),
+      'utf8'
+    );
+
+    const cardDesignRuleStart = rulesSrc.indexOf('match /cardDesigns/{designId}');
+    expect(cardDesignRuleStart).toBeGreaterThan(-1);
+    const cardDesignRuleBlock = rulesSrc.slice(cardDesignRuleStart, cardDesignRuleStart + 1200);
+    expect(cardDesignRuleBlock).toContain('isSuperAdmin() ||');
+    expect(cardDesignRuleBlock).toContain(
+      '(isActiveUser() && incoming().uid == request.auth.uid && incoming().locked == false)'
+    );
+
+    expect(studioSrc).toContain("searchParams.get('uid')");
+    expect(studioSrc).toContain("searchParams.get('profileId')");
+    expect(studioSrc).toContain("searchParams.get('designId')");
+    expect(studioSrc).toContain('isManagingOtherUser');
+    expect(studioSrc).toContain('saveCardDesign(record, { isExisting: updatingExisting })');
+    expect(studioSrc).toContain("action: 'SUPERADMIN_EDIT_USER_CARD'");
+    expect(studioSrc).toContain('Save Changes to User Card');
+
+    expect(adminSrc).toContain('/dashboard/card-design?uid=${d.uid}&profileId=${d.profileId}&designId=${d.designId}');
+    expect(adminSrc).toContain('/dashboard/card-design?uid=${design.uid}&profileId=${design.profileId}&designId=${design.designId}');
+    expect(adminSrc).toContain('/dashboard/card-design?uid=${p.uid}&profileId=${p.profileId}');
+
+    expect(gatewayPanelSrc).toContain('gen-lang-client-0847571180');
+    expect(gatewayPanelSrc).toContain('firebase deploy --only functions');
+    expect(gatewayPanelSrc).toContain('Blaze (pay-as-you-go)');
+    expect(gatewayPanelSrc).toContain('cashfreeWebhook');
+  });
 });
 
 

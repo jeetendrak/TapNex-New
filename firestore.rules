@@ -492,11 +492,12 @@ service cloud.firestore {
     match /cardDesigns/{designId} {
       allow get: if isValidId(designId) && (resource == null ? isSignedIn() : ((isSignedIn() && existing().uid == request.auth.uid) || isAdmin() || isPrinter()));
       allow list: if (isSignedIn() && resource.data.uid == request.auth.uid) || isAdmin();
-      allow create: if isValidId(designId) && isActiveUser() && isValidCardDesign(incoming()) &&
-        incoming().uid == request.auth.uid &&
-        incoming().locked == false &&
+      allow create: if isValidId(designId) && isValidCardDesign(incoming()) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() ||
+          (isActiveUser() && incoming().uid == request.auth.uid && incoming().locked == false)
+        );
       allow update: if isValidId(designId) && isValidCardDesign(incoming()) &&
         incoming().designId == existing().designId &&
         incoming().uid == existing().uid &&
