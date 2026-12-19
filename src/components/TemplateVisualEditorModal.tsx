@@ -492,61 +492,96 @@ export const TemplateVisualEditorModal: React.FC<TemplateVisualEditorModalProps>
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Column: Live Mouse-Draggable Canvas */}
           <div className="lg:col-span-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex rounded-xl bg-[#F3EEFF]/70 border border-[#E9E4F5] p-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveSide('front');
-                    setSelectedTarget(null);
-                    setEditingTextId(null);
-                  }}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold ${
-                    activeSide === 'front' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
-                  }`}
-                >
-                  Front Side
-                </button>
-                {draft.supportsBackSide !== false ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-xl bg-[#F3EEFF]/70 border border-[#E9E4F5] p-1">
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveSide('back');
+                      setActiveSide('front');
                       setSelectedTarget(null);
                       setEditingTextId(null);
                     }}
                     className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold ${
-                      activeSide === 'back' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
+                      activeSide === 'front' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
                     }`}
                   >
-                    Back Side
+                    Front Side
                   </button>
-                ) : (
-                  <span className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400">
-                    Front Only
-                  </span>
-                )}
+                  {draft.supportsBackSide !== false ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSide('back');
+                        setSelectedTarget(null);
+                        setEditingTextId(null);
+                      }}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold ${
+                        activeSide === 'back' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
+                      }`}
+                    >
+                      Back Side
+                    </button>
+                  ) : (
+                    <span className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400">
+                      Front Only
+                    </span>
+                  )}
+                </div>
+
+                <div className="inline-flex rounded-xl bg-[#F3EEFF]/70 border border-[#E9E4F5] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOrientation('landscape')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold ${
+                      previewOrientation === 'landscape' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Landscape
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOrientation('vertical')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold ${
+                      previewOrientation === 'vertical' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Vertical
+                  </button>
+                </div>
               </div>
 
-              <div className="inline-flex rounded-xl bg-[#F3EEFF]/70 border border-[#E9E4F5] p-1">
-                <button
-                  type="button"
-                  onClick={() => setPreviewOrientation('landscape')}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold ${
-                    previewOrientation === 'landscape' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
-                  }`}
+              <div className="flex flex-wrap items-center gap-4 px-3 py-2 rounded-xl border border-[#E9E4F5] bg-[#FAF9FE]">
+                <span className="text-[11px] font-semibold text-slate-600">Sides Available to Users:</span>
+                <label
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-not-allowed opacity-85"
+                  title="Front side is always enabled as the primary side of the card."
                 >
-                  Landscape
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewOrientation('vertical')}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold ${
-                    previewOrientation === 'vertical' ? 'bg-white text-[#18142C] shadow-xs' : 'text-slate-600'
-                  }`}
-                >
-                  Vertical
-                </button>
+                  <input
+                    type="checkbox"
+                    checked
+                    disabled
+                    className="h-3.5 w-3.5 accent-[#7C3AED]"
+                  />
+                  <span>Show Front Side</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#18142C] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.supportsBackSide !== false}
+                    onChange={(e) => {
+                      const allowBack = e.target.checked;
+                      setDraft((prev) => ({ ...prev, supportsBackSide: allowBack }));
+                      if (!allowBack && activeSide === 'back') {
+                        setActiveSide('front');
+                        setSelectedTarget(null);
+                        setEditingTextId(null);
+                      }
+                    }}
+                    className="h-3.5 w-3.5 accent-[#7C3AED]"
+                  />
+                  <span>Show Back Side</span>
+                </label>
               </div>
             </div>
 
