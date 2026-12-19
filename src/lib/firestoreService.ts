@@ -606,8 +606,8 @@ export async function ensureUniqueAutoProfileSlug(
 
 function defaultTemplateForProfileType(profileType: ProfileType): string {
   if (profileType === 'kids') return 'kids-safety-sky';
-  if (profileType === 'pets') return 'pets-collar-emerald';
-  if (profileType === 'belongings') return 'belongings-finder-amber';
+  if (profileType === 'pets') return 'pet-dog-tag-classic';
+  if (profileType === 'belongings') return 'belongings-helmet-sticker-round';
   return 'azure-tech-waves';
 }
 
@@ -1035,7 +1035,20 @@ function toFirestoreCardTemplate(t: CardTemplateRecord): Omit<CardTemplateRecord
   };
 }
 
-const RETIRED_CARD_TEMPLATE_IDS = new Set(['belongings-helmet-accident-sos']);
+export const RETIRED_CARD_TEMPLATE_IDS = new Set([
+  'belongings-helmet-accident-sos',
+  'elegant-white',
+  'royal-badge-vertical',
+  'champagne-diagonal',
+  'noir-gold-arc',
+  'slate-wave-minimal',
+  'sand-taupe-signature',
+  'cream-terracotta-atelier',
+  'kids-emergency-sun',
+  'pets-collar-emerald',
+  'belongings-finder-amber',
+  'belongings-tech-slate',
+]);
 
 function hydrateTemplateWithDefaults(rec: CardTemplateRecord): CardTemplateRecord {
   const def = DEFAULT_CARD_TEMPLATES.find((d) => d.templateId === rec.templateId);

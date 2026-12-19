@@ -717,19 +717,32 @@ describe('Multi-Gateway Payments, Blank Template Studio & Admin Profile Approval
 });
 
 describe('Editable Card Templates & Shape Elements', () => {
-  const NEW_TEMPLATE_IDS = [
-    'gold-obsidian-split',
+  const ACTIVE_EDITABLE_TEMPLATE_IDS = ['gold-obsidian-split'];
+  const REMOVED_TEMPLATE_IDS = [
+    'elegant-white',
     'royal-badge-vertical',
     'champagne-diagonal',
     'noir-gold-arc',
     'slate-wave-minimal',
     'sand-taupe-signature',
     'cream-terracotta-atelier',
+    'kids-emergency-sun',
+    'pets-collar-emerald',
+    'belongings-finder-amber',
+    'belongings-tech-slate',
   ];
 
-  it('includes all 7 new fully-editable templates in DEFAULT_CARD_TEMPLATES with valid shapes', () => {
+  it('keeps active editable templates with valid shapes and removes retired templates from DEFAULT_CARD_TEMPLATES', () => {
     const ids = DEFAULT_CARD_TEMPLATES.map((t) => t.templateId);
-    for (const id of NEW_TEMPLATE_IDS) {
+    const firestoreServiceSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/lib/firestoreService.ts'),
+      'utf8'
+    );
+    for (const id of REMOVED_TEMPLATE_IDS) {
+      expect(ids).not.toContain(id);
+      expect(firestoreServiceSrc).toContain(`'${id}'`);
+    }
+    for (const id of ACTIVE_EDITABLE_TEMPLATE_IDS) {
       expect(ids).toContain(id);
       const tpl = DEFAULT_CARD_TEMPLATES.find((t) => t.templateId === id)!;
       expect(tpl.frontSpec.elements.length).toBeGreaterThan(0);

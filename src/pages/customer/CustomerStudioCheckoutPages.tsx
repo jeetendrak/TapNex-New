@@ -101,6 +101,7 @@ import {
   getUserDesigns,
   getUserProfiles,
   recordAuditLog,
+  RETIRED_CARD_TEMPLATE_IDS,
   sanitizeSlug,
   saveCardDesign,
   sendAndLogTransactionalEmail,
@@ -314,7 +315,7 @@ export const CustomerCardStudioPage: React.FC = () => {
     const defaultFallback: CardTemplateRecord =
       selectDefaultTemplateForProfile(prof, activeList) || DEFAULT_CARD_TEMPLATES[0] || BLANK_CARD_TEMPLATE;
 
-    const isRetiredTemplate = (tplId?: string) => tplId === 'belongings-helmet-accident-sos';
+    const isRetiredTemplate = (tplId?: string) => Boolean(tplId && RETIRED_CARD_TEMPLATE_IDS.has(tplId));
     const validLocalDraft = localDraft && !isRetiredTemplate(localDraft.templateId) ? localDraft : null;
     const validSaved = matchingSaved && !isRetiredTemplate(matchingSaved.templateId) ? matchingSaved : undefined;
 
